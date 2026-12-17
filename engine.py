@@ -14,7 +14,6 @@ import sys
 ENGINE = "workflow"
 NAME_RE = re.compile(r"^[\w-]+$")
 SHORT_RE = re.compile(r"^[a-z]{1,8}$")
-LEADS = ("user", "assistant", "none")
 YAML11_BOOLS = ("yes", "no", "on", "off")  # PyYAML liest sie als Wahrheitswerte (Spec 01)
 
 
@@ -113,7 +112,11 @@ def _inline(text, lineno):
     if text.startswith("["):
         if not text.endswith("]"):
             raise Fail("line %d: unterminated [" % lineno)
-        return [_scalar(x, lineno) for x in _split_flow(text[1:-1], lineno)]
+        items = _split_flow(text[1:-1], lineno)
+        for x in items:
+            if "?" in x and x[:1] not in "\"'":
+                raise Fail("line %d: %s must be quoted in a flow collection" % (lineno, x))
+        return [_scalar(x, lineno) for x in items]
     if text.startswith("{"):
         if not text.endswith("}"):
             raise Fail("line %d: unterminated {" % lineno)
@@ -220,84 +223,137 @@ def load_yaml(path):
 
 # ---------------------------------------------------------------- Definition (Spec 01)
 
-def _transition(raw, where):
-    if isinstance(raw, str):
-        return {"target": raw}
-    if isinstance(raw, dict) and isinstance(raw.get("target"), str):
-        unknown = set(raw) - {"target", "guard", "action"}
-        if unknown:
-            raise Fail("%s: unknown keys %s" % (where, ", ".join(sorted(unknown))))
-        return dict(raw)
-    raise Fail("%s: a transition is a state name or {target, guard, action}" % where)
+KINDS = ("step", "decide", "loop", "group", "call")
+NODE_KEYS = {
+    "step": {"lead", "description", "event", "guard", "steps", "when"},
+    "decide": {"lead", "description", "events", "when"},
+    "loop": {"description", "until", "do", "when"},
+    "group": {"description", "do", "when"},
+    "call": {"description", "workflow", "when"},
+}
+NODE_LEADS = ("user", "assistant")
+MOVES = ("next", "exit", "repeat", "end")
+MOVE_KEYS = ("exit", "repeat", "call")
+
+
+def _event_name(name, where):
+    name = str(name)
+    if not NAME_RE.match(name) or name != name.lower():
+        raise Fail("%s: invalid event name %s (lowercase letters, digits and -)" % (where, name))
+    return name
+
+
+def _guard(value, where, key):
+    if value is None:
+        return
+    if not isinstance(value, str) or not value.lstrip("!"):
+        raise Fail("%s: %s must be the name of a context key" % (where, key))
+
+
+def _move(raw, where):
+    """Fortgang eines Events (Spec 01, Fortgang) als (art, ziel)."""
+    if isinstance(raw, str) and raw in MOVES:
+        return raw, None
+    if isinstance(raw, dict) and len(raw) == 1:
+        (key, value), = raw.items()
+        if key in MOVE_KEYS and isinstance(value, str) and value:
+            return key, value
+    raise Fail("%s: a move is next, exit, repeat, end or {exit|repeat|call: name}" % where)
+
+
+def _node(node, where, loops, info):
+    if not isinstance(node, dict) or not node:
+        raise Fail("%s: a node is a mapping" % where)
+    kind = next(iter(node))
+    if kind not in KINDS:
+        raise Fail("%s: the first key of a node is its kind (%s), not %s" % (where, ", ".join(KINDS), kind))
+    name = node[kind]
+    if name is None or isinstance(name, (dict, list)) or str(name) == "":
+        raise Fail("%s: %s needs a name" % (where, kind))
+    name = str(name)
+    node[kind] = name
+    where = "%s / %s" % (where, name)
+    unknown = set(node) - {kind} - NODE_KEYS[kind]
+    if unknown:
+        raise Fail("%s: unknown keys %s" % (where, ", ".join(sorted(unknown))))
+    _guard(node.get("when"), where, "when")
+    if "lead" in node and node["lead"] not in NODE_LEADS:
+        raise Fail("%s: lead must be user or assistant" % where)
+    if kind == "step":
+        if not node.get("event"):
+            raise Fail("%s: a step needs an event" % where)
+        node["event"] = _event_name(node["event"], where)
+        _guard(node.get("guard"), where, "guard")
+        steps = node.get("steps")
+        if steps is not None and (not isinstance(steps, list) or not all(isinstance(x, str) for x in steps)):
+            raise Fail("%s: steps is a list of texts" % where)
+    elif kind == "decide":
+        events = node.get("events")
+        if not isinstance(events, dict) or not events:
+            raise Fail("%s: a decide needs events" % where)
+        for event, raw in events.items():
+            ev = _event_name(event, where)
+            art, target = _move(raw, "%s, event %s" % (where, ev))
+            if art in ("exit", "repeat"):
+                if not loops:
+                    raise Fail("%s, event %s: %s outside of a loop" % (where, ev, art))
+                if target is None:
+                    loop = loops[-1]
+                else:
+                    found = [l for l in loops if l["loop"] == target]
+                    if not found:
+                        raise Fail("%s, event %s: loop %s does not enclose this node" % (where, ev, target))
+                    loop = found[-1]
+                    info["referenced"].add(target)
+                if art == "exit":
+                    info["exits"].setdefault(id(loop), set()).add(ev)
+    elif kind == "call":
+        target = node.get("workflow", name)
+        if not isinstance(target, str) or not target:
+            raise Fail("%s: workflow must be a name" % where)
+    if kind in ("loop", "group"):
+        if kind == "loop":
+            info["loop_names"].append(name)
+        _seq(node.get("do"), where, loops + [node] if kind == "loop" else loops, info)
+        if kind == "loop" and node.get("until") is not None:
+            until = _event_name(node["until"], where)
+            if until not in info["exits"].get(id(node), set()):
+                raise Fail("%s: until %s is not an exit of this loop" % (where, until))
+    return name
+
+
+def _seq(nodes, where, loops, info):
+    if not isinstance(nodes, list) or not nodes:
+        raise Fail("%s: do must be a non-empty list" % where)
+    names = set()
+    for i, node in enumerate(nodes, 1):
+        name = _node(node, "%s [%d]" % (where, i), loops, info)
+        if name in names:
+            raise Fail("%s: two siblings are named %s" % (where, name))
+        names.add(name)
 
 
 def validate(defn, path):
+    """Prüft eine Definition im Baumformat (Spec 01; Spec 02, § 3)."""
     if not isinstance(defn, dict):
         raise Fail("%s: not a mapping" % path)
-    for key in ("workflow", "short", "initial", "states"):
+    if "states" in defn or "initial" in defn:
+        raise Fail("%s: flat state machine (0.1.0); write the definition as a tree (Spec 01)" % path)
+    for key in ("workflow", "short", "do"):
         if key not in defn:
             raise Fail("%s: missing key %s" % (path, key))
-    unknown = set(defn) - {"workflow", "short", "title", "initial", "context", "states"}
+    unknown = set(defn) - {"workflow", "short", "title", "context", "do"}
     if unknown:
         raise Fail("%s: unknown keys %s" % (path, ", ".join(sorted(unknown))))
     if not SHORT_RE.match(str(defn["short"])):
         raise Fail("%s: short must be 1-8 lowercase letters" % path)
-    states = defn["states"]
-    if not isinstance(states, dict) or not states:
-        raise Fail("%s: states must be a non-empty mapping" % path)
-    if defn["initial"] not in states:
-        raise Fail("%s: initial state %s is not defined" % (path, defn["initial"]))
     if defn.get("context") is not None and not isinstance(defn["context"], dict):
         raise Fail("%s: context must be a mapping" % path)
-    edges = {}
-    for name, st in states.items():
-        where = "%s: state %s" % (path, name)
-        if not NAME_RE.match(str(name)):
-            raise Fail("%s: invalid name" % where)
-        if not isinstance(st, dict):
-            raise Fail("%s: must be a mapping" % where)
-        unknown = set(st) - {"lead", "description", "final", "events", "always"}
-        if unknown:
-            raise Fail("%s: unknown keys %s" % (where, ", ".join(sorted(unknown))))
-        if st.get("lead") not in LEADS:
-            raise Fail("%s: lead must be user, assistant or none" % where)
-        on = st.get("events") or {}
-        always = st.get("always") or []
-        if st.get("final") and (on or always):
-            raise Fail("%s: a final state has no events and no always" % where)
-        if not isinstance(on, dict) or not isinstance(always, list):
-            raise Fail("%s: events is a mapping, always a list" % where)
-        norm_on = {}
-        for event, raw in on.items():
-            if not NAME_RE.match(str(event)):
-                raise Fail("%s: invalid event name %s" % (where, event))
-            norm_on[event] = _transition(raw, "%s, event %s" % (where, event))
-        norm_always = []
-        for i, raw in enumerate(always, 1):
-            tr = _transition(raw, "%s, always %d" % (where, i))
-            if not tr.get("guard"):
-                raise Fail("%s, always %d: needs a guard" % (where, i))
-            norm_always.append(tr)
-        st["events"], st["always"] = norm_on, norm_always
-        edges[name] = []
-        for tr in list(norm_on.values()) + norm_always:
-            target = tr["target"]
-            if target.startswith("workflow:"):
-                if not target[len("workflow:"):]:
-                    raise Fail("%s: workflow: needs a name" % where)
-            elif target not in states:
-                raise Fail("%s: target %s is not defined" % (where, target))
-            else:
-                edges[name].append(target)
-    seen, todo = set(), [defn["initial"]]
-    while todo:
-        s = todo.pop()
-        if s not in seen:
-            seen.add(s)
-            todo.extend(edges[s])
-    unreachable = [s for s in states if s not in seen]
-    if unreachable:
-        raise Fail("%s: unreachable states: %s" % (path, ", ".join(unreachable)))
+    info = {"exits": {}, "referenced": set(), "loop_names": []}
+    _seq(defn["do"], path, [], info)
+    for name in sorted(info["referenced"]):
+        if info["loop_names"].count(name) > 1:
+            raise Fail("%s: loop %s is referenced by name but not unique" % (path, name))
     return defn
 
 
@@ -511,12 +567,16 @@ def instance_definition(project, state):
 
 # ---------------------------------------------------------------- Unterbefehle
 
+# 0.2.0 T1: Definitionen im Baumformat werden gelesen und geprüft; die Ausführung folgt mit T2 (KRW Memo 23).
+NOT_YET = "executing a tree follows in knowledge-workflows 0.2.0 T2; this candidate validates definitions only"
+
 def cmd_start(args):
     project = project_dir()
     path = find_definition(project, args.workflow, args.definition)
     defn = load_definition(path)
     if defn["workflow"] != args.workflow:
         raise Fail("definition is for %s, not %s" % (defn["workflow"], args.workflow))
+    raise Fail(NOT_YET)
     data = parse_json_arg(args.input, "--input")
     parent = None
     if args.parent:
@@ -602,6 +662,7 @@ def cmd_status(args):
 def cmd_event(args):
     project = project_dir()
     inst_dir = choose_instance(project, args.instance)
+    raise Fail(NOT_YET)
     state = read_state(inst_dir)
     defn = instance_definition(project, state)
     data = parse_json_arg(args.data, "--data")

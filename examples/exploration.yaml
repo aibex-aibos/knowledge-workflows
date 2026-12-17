@@ -1,33 +1,32 @@
+# Beispiel aus Spec 01 (KRW-Workflows), wörtlich; Baumformat ab knowledge-workflows 0.2.0
 workflow: workflow-exploration
 short: ex
 title: Exploration
-initial: Zuhören
-states:
-  Zuhören:
-    lead: user
+do:
+  - loop: Gedanke
+    until: stopp
+    do:
+      - decide: Zuhören
+        events:
+          gedanke: next
+          stopp: exit
+          rapid-prototyping:
+            call: workflow-rapid-prototyping
+      - loop: Einordnen
+        until: festhalten
+        do:
+          - decide: Einordnen
+            events:
+              besprechen: repeat
+              festhalten: exit
+              verwerfen:
+                repeat: Gedanke
+      - step: Festhalten
+        event: festgehalten
+  - decide: Rückschau
     events:
-      gedanke: Einordnen
-      stopp: Rückschau
-      rapid-prototyping: workflow:workflow-rapid-prototyping
-  Einordnen:
-    lead: user
-    events:
-      besprechen: Einordnen
-      festhalten: Festhalten
-      verwerfen: Zuhören
-  Festhalten:
-    lead: assistant
-    events:
-      festgehalten: Zuhören
-  Rückschau:
-    lead: user
-    events:
-      rapid-prototyping: workflow:workflow-rapid-prototyping
-      ende: Abschluss
-  Abschluss:
-    lead: assistant
-    events:
-      abgeschlossen: Ende
-  Ende:
-    lead: none
-    final: true
+      ende: next
+      rapid-prototyping:
+        call: workflow-rapid-prototyping
+  - step: Abschluss
+    event: abgeschlossen

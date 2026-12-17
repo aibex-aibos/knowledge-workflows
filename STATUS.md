@@ -4,7 +4,7 @@ Implementierungsplan: Memo 23 im Konzeptprojekt `K-Knowledge/KR-Rules/KRW-Workfl
 
 | # | Teilziel | Stand | Ergebnis |
 |---|---|---|---|
-| T1 | Baumformat lesen und prüfen, `examples/` umgestellt | ☐ | |
+| T1 | Baumformat lesen und prüfen, `examples/` umgestellt | ☑ | rc1; 46 Unit-Tests (28 laufen, 18 bis T2/T3 übersprungen); `start`/`event` melden bis T2 Exit 2 |
 | T2 | Ausführung des Baums: Pfad, Schleifen, `when`, Fortgang, Ablehnung | ☐ | |
 | T3 | Aufruf, Rückkehr, Läufe von 0.1.0 | ☐ | |
 | T4 | `tree` als Text und JSON | ☐ | |
