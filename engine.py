@@ -418,6 +418,52 @@ def choose_instance(project, given):
     raise Fail("several active instances: %s; use --instance" % ", ".join(active))
 
 
+def guard_ok(guard, context):
+    if not guard:
+        return True
+    negate = guard.startswith("!")
+    key = guard[1:] if negate else guard
+    value = context.get(key)
+    present = value not in (None, "", False, 0, [], {})
+    return not present if negate else present
+
+
+def enter(defn, state, target):
+    state["state"] = target
+    if defn["states"][target].get("final"):
+        state["status"] = "done"
+
+
+def run_always(defn, state, inst_dir, args, t, lines):
+    """Übergänge ohne Event (Spec 02, § 6); höchstens 20 hintereinander."""
+    for _ in range(20):
+        if state["status"] != "active":
+            return
+        current = state["state"]
+        for tr in defn["states"][current].get("always", []):
+            if guard_ok(tr.get("guard"), state["context"]):
+                if tr["target"].startswith("workflow:"):
+                    raise Fail("always to another workflow is not supported in this candidate")
+                enter(defn, state, tr["target"])
+                append_event(inst_dir, {
+                    "t": t, "event": None, "from": current, "to": tr["target"],
+                    "action": tr.get("action"), "data": None,
+                    "actor": args.actor, "session": args.session,
+                })
+                lines.append("=> %s: %s --(always)--> %s" % (state["id"], current, tr["target"]))
+                break
+        else:
+            return
+    raise Fail("more than 20 transitions without event in a row (loop in the definition?)")
+
+
+def instance_definition(project, state):
+    path = state["definition"]
+    if not os.path.isabs(path):
+        path = os.path.join(project, path)
+    return load_definition(path)
+
+
 # ---------------------------------------------------------------- Unterbefehle
 
 def cmd_start(args):
@@ -448,12 +494,14 @@ def cmd_start(args):
         "created": t,
         "updated": t,
     }
-    write_json(os.path.join(inst_dir, "state.json"), state)
     append_event(inst_dir, {
         "t": t, "event": "start", "from": None, "to": defn["initial"], "action": None,
         "data": data, "actor": args.actor, "session": args.session,
     })
-    print("=> %s: %s" % (inst, state["state"]))
+    lines = ["=> %s: %s" % (inst, defn["initial"])]
+    run_always(defn, state, inst_dir, args, t, lines)
+    write_json(os.path.join(inst_dir, "state.json"), state)
+    print("\n".join(lines))
     return 0
 
 
@@ -479,16 +527,51 @@ def cmd_status(args):
         state = read_state(chosen)
         state["dir"] = chosen
         out["instance"] = state
-        path = state["definition"]
-        if not os.path.isabs(path):
-            path = os.path.join(project, path)
-        out["definition"] = load_definition(path)
+        out["definition"] = instance_definition(project, state)
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_event(args):
-    raise Fail("event is not supported in this candidate")
+    project = project_dir()
+    inst_dir = choose_instance(project, args.instance)
+    state = read_state(inst_dir)
+    defn = instance_definition(project, state)
+    data = parse_json_arg(args.data, "--data")
+    current = state["state"]
+    t = now()
+    transitions = defn["states"][current].get("events", {})
+    tr = transitions.get(args.name)
+    reason = None
+    if state["status"] != "active":
+        reason = "instance %s is %s" % (state["id"], state["status"])
+    elif tr is None:
+        allowed = ", ".join(sorted(transitions)) or "none"
+        reason = "event %s not allowed in %s (allowed: %s)" % (args.name, current, allowed)
+    elif not guard_ok(tr.get("guard"), dict(state["context"], **(data or {}))):
+        reason = "event %s in %s: guard %s not satisfied" % (args.name, current, tr["guard"])
+    if reason:
+        append_event(inst_dir, {
+            "t": t, "event": args.name, "from": current, "to": None, "action": None,
+            "data": data, "actor": args.actor, "session": args.session,
+            "rejected": True, "reason": reason,
+        })
+        raise Rejected("%s: %s" % (state["id"], reason))
+    if tr["target"].startswith("workflow:"):
+        raise Fail("transitions to another workflow are not supported in this candidate")
+    state["context"].update(data or {})
+    enter(defn, state, tr["target"])
+    append_event(inst_dir, {
+        "t": t, "event": args.name, "from": current, "to": tr["target"],
+        "action": tr.get("action"), "data": data,
+        "actor": args.actor, "session": args.session,
+    })
+    lines = ["=> %s: %s --%s--> %s" % (state["id"], current, args.name, tr["target"])]
+    run_always(defn, state, inst_dir, args, t, lines)
+    state["updated"] = t
+    write_json(os.path.join(inst_dir, "state.json"), state)
+    print("\n".join(lines))
+    return 0
 
 
 def main(argv=None):
