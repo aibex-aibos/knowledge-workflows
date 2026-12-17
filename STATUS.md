@@ -9,4 +9,4 @@ Umsetzungsplan: Memo 11 im Konzeptprojekt `K-Knowledge/KR-Rules/KRW-Workflows`, 
 | 3 | `event`, Ablehnung, `--data`, Übergänge ohne Event | ☑ | rc2; 26 Unit-Tests |
 | 4 | mehrere Instanzen, Kind-Läufe, Wechsel | ☑ | rc3; 31 Unit-Tests |
 | 5 | Regel im Wissen, README vollständig | ☑ | rc4 |
-| 6 | Abnahme als Probe, `Report.md` | ☐ | |
+| 6 | Abnahme als Probe, `Report.md` | ☑ | rc5 abgenommen (KRW Memo 16) |
