@@ -484,78 +484,149 @@ def guard_ok(guard, context):
     return not present if negate else present
 
 
-def enter(defn, state, target):
-    state["state"] = target
-    if defn["states"][target].get("final"):
-        state["status"] = "done"
+# ---------------------------------------------------------------- Ausführung des Baums (Spec 02, §§ 6, 7)
+
+MAX_ENTER = 100  # Knoten ohne Event hintereinander (Spec 02, § 6)
+NOT_YET_CALL = "calls and child runs follow in knowledge-workflows 0.2.0 T3"
 
 
-def run_always(defn, state, inst_dir, args, t, lines):
-    """Übergänge ohne Event (Spec 02, § 6); höchstens 20 hintereinander."""
-    for _ in range(20):
-        if state["status"] != "active":
-            return
-        current = state["state"]
-        for tr in defn["states"][current].get("always", []):
-            if guard_ok(tr.get("guard"), state["context"]):
-                if tr["target"].startswith("workflow:"):
-                    raise Fail("always to another workflow is not supported in this candidate")
-                enter(defn, state, tr["target"])
-                append_event(inst_dir, {
-                    "t": t, "event": None, "from": current, "to": tr["target"],
-                    "action": tr.get("action"), "data": None,
-                    "actor": args.actor, "session": args.session,
-                })
-                lines.append("=> %s: %s --(always)--> %s" % (state["id"], current, tr["target"]))
+def kind_of(node):
+    return next(iter(node))
+
+
+def name_of(node):
+    return node[kind_of(node)]
+
+
+def frame_text(frame):
+    return "%s[%d]" % (frame["node"], frame["n"]) if "n" in frame else frame["node"]
+
+
+def path_text(path):
+    return " / ".join(frame_text(f) for f in path) if path else "done"
+
+
+def locate(defn, path):
+    """Zu jedem Element des Pfads: (Folge, Index, Knoten)."""
+    seq, result = defn["do"], []
+    for frame in path:
+        for i, node in enumerate(seq):
+            if name_of(node) == frame["node"]:
                 break
         else:
-            return
-    raise Fail("more than 20 transitions without event in a row (loop in the definition?)")
+            raise Fail("path %s does not fit the definition (changed during the run?)" % path_text(path))
+        result.append((seq, i, node))
+        seq = node.get("do") or []
+    return result
+
+
+class Run:
+    """Ein Schritt der Ausführung: Kontext und die Zeilen fürs Protokoll."""
+
+    def __init__(self, defn, context, t, args):
+        self.defn, self.context, self.t, self.args = defn, context, t, args
+        self.lines = []
+        self.budget = MAX_ENTER
+
+    def log(self, **kw):
+        line = {"t": self.t, "event": None, "from": None, "to": None, "move": None, "data": None,
+                "actor": self.args.actor, "session": self.args.session}
+        line.update(kw)
+        self.lines.append(line)
+
+    def tick(self):
+        self.budget -= 1
+        if self.budget < 0:
+            raise Fail("more than %d nodes without event in a row (loop without event in the definition?)" % MAX_ENTER)
+
+    def enter_from(self, seq, i, prefix):
+        """Betritt seq ab Index i: ('wait', pfad) oder ('end',), wenn die Folge zu Ende ist."""
+        for node in seq[i:]:
+            self.tick()
+            kind, name = kind_of(node), name_of(node)
+            if not guard_ok(node.get("when"), self.context):
+                self.log(**{"from": path_text(prefix + [{"node": name}]), "move": "skip"})
+                continue
+            if kind in ("step", "decide"):
+                return ("wait", prefix + [{"node": name}])
+            if kind == "call":
+                raise Fail(NOT_YET_CALL)
+            if kind == "group":
+                r = self.enter_from(node["do"], 0, prefix + [{"node": name}])
+                if r[0] != "end":
+                    return r
+                continue
+            n = 1  # loop: hinter dem letzten Kind beginnt sie neu
+            while True:
+                r = self.enter_from(node["do"], 0, prefix + [{"node": name, "n": n}])
+                if r[0] != "end":
+                    return r
+                n += 1
+                self.tick()
+        return ("end",)
+
+    def run_from(self, seq, i, prefix):
+        """Wie enter_from; hinter dem Ende einer Folge geht es im Umschließenden weiter."""
+        while True:
+            r = self.enter_from(seq, i, prefix)
+            if r[0] != "end":
+                return r
+            if not prefix:
+                return ("done",)
+            cseq, cidx, cnode = locate(self.defn, prefix)[-1]
+            frame = prefix[-1]
+            if kind_of(cnode) == "loop":
+                prefix = prefix[:-1] + [{"node": frame["node"], "n": frame["n"] + 1}]
+                seq, i = cnode["do"], 0
+                self.tick()
+            else:
+                seq, i, prefix = cseq, cidx + 1, prefix[:-1]
+
+    def after(self, path):
+        """Nächster Knoten nach dem Knoten am Ende von path."""
+        seq, idx, _ = locate(self.defn, path)[-1]
+        return self.run_from(seq, idx + 1, path[:-1])
+
+    def loop_index(self, path, target):
+        levels = locate(self.defn, path)
+        for k in range(len(path) - 1, -1, -1):
+            node = levels[k][2]
+            if kind_of(node) == "loop" and (target is None or name_of(node) == target):
+                return k, levels[k]
+        raise Fail("no enclosing loop %s at %s" % (target or "", path_text(path)))
+
+    def move(self, path, art, target):
+        """Fortgang (Spec 02, § 6) vom aktuellen Knoten aus."""
+        if art == "next":
+            return self.after(path)
+        if art == "end":
+            return ("done",)
+        if art == "call":
+            raise Fail(NOT_YET_CALL)
+        k, (seq, idx, node) = self.loop_index(path, target)
+        if art == "exit":
+            return self.run_from(seq, idx + 1, path[:k])
+        frame = path[k]  # repeat; innere Schleifen beginnen beim nächsten Betreten bei 1
+        return self.run_from(node["do"], 0, path[:k] + [{"node": frame["node"], "n": frame["n"] + 1}])
+
+
+def allowed_events(node):
+    if kind_of(node) == "step":
+        return [node["event"]]
+    if kind_of(node) == "decide":
+        return list(node["events"])
+    return []
+
+
+def apply_result(state, r):
+    if r[0] == "done":
+        state["path"], state["state"], state["status"] = [], "done", "done"
+    else:
+        state["path"], state["state"] = r[1], path_text(r[1])
 
 
 def inst_dir_of(project, inst):
     return os.path.join(workflow_root(project), inst)
-
-
-def resume_parent(project, child, t, args, lines):
-    """Ein Kind-Lauf ist beendet: der wartende Eltern-Lauf läuft weiter (Spec 02, § 5)."""
-    parent_id = child.get("parent")
-    if not parent_id:
-        return
-    pdir = inst_dir_of(project, parent_id)
-    if not os.path.isfile(os.path.join(pdir, "state.json")):
-        return
-    parent = read_state(pdir)
-    if parent["status"] != "waiting":
-        return
-    others = [c for c in parent.get("children", []) if c != child["id"]]
-    for c in others:
-        cdir = inst_dir_of(project, c)
-        if os.path.isfile(os.path.join(cdir, "state.json")) and read_state(cdir)["status"] != "done":
-            return
-    parent["status"] = "active"
-    parent["updated"] = t
-    append_event(pdir, {
-        "t": t, "event": None, "from": parent["state"], "to": parent["state"], "action": None,
-        "data": None, "actor": args.actor, "session": args.session, "child": child["id"],
-    })
-    write_json(os.path.join(pdir, "state.json"), parent)
-    lines.append("=> %s: active again in %s (child %s done)" % (parent_id, parent["state"], child["id"]))
-
-
-def switch(project, state, target, t, args, lines):
-    """Übergang workflow:<name> (Spec 01, Wechsel): Rückkehr zum Eltern-Lauf oder Warten."""
-    name = target[len("workflow:"):]
-    parent_id = state.get("parent")
-    if parent_id:
-        pdir = inst_dir_of(project, parent_id)
-        if os.path.isfile(os.path.join(pdir, "state.json")) and read_state(pdir)["workflow"] == name:
-            state["status"] = "done"
-            lines.append("=> %s: done, back to %s" % (state["id"], parent_id))
-            return
-    state["status"] = "waiting"
-    lines.append("=> %s waits; start the next run with: aibos --run workflow start %s --parent %s"
-                 % (state["id"], name, state["id"]))
 
 
 def instance_definition(project, state):
@@ -567,68 +638,45 @@ def instance_definition(project, state):
 
 # ---------------------------------------------------------------- Unterbefehle
 
-# 0.2.0 T1: Definitionen im Baumformat werden gelesen und geprüft; die Ausführung folgt mit T2 (KRW Memo 23).
-NOT_YET = "executing a tree follows in knowledge-workflows 0.2.0 T2; this candidate validates definitions only"
-
 def cmd_start(args):
     project = project_dir()
     path = find_definition(project, args.workflow, args.definition)
     defn = load_definition(path)
     if defn["workflow"] != args.workflow:
         raise Fail("definition is for %s, not %s" % (defn["workflow"], args.workflow))
-    raise Fail(NOT_YET)
     data = parse_json_arg(args.input, "--input")
-    parent = None
     if args.parent:
-        pdir = inst_dir_of(project, args.parent)
-        if not os.path.isfile(os.path.join(pdir, "state.json")):
-            raise Fail("no instance %s" % args.parent)
-        parent = read_state(pdir)
-        if parent["status"] not in ("active", "waiting"):
-            raise Fail("parent %s is %s" % (args.parent, parent["status"]))
+        raise Fail(NOT_YET_CALL)
     context = dict(defn.get("context") or {})
     context.update(data or {})
+    t = now()
+    run = Run(defn, context, t, args)
+    r = run.run_from(defn["do"], 0, [])
     inst = new_id(project, defn["short"])
     inst_dir = os.path.join(workflow_root(project), inst)
     os.makedirs(inst_dir)
-    t = now()
     state = {
         "id": inst,
+        "format": 2,
         "workflow": defn["workflow"],
         "version": definition_version(path),
         "definition": rel(project, path),
-        "state": defn["initial"],
+        "path": [],
+        "state": "",
         "status": "active",
         "context": context,
-        "parent": args.parent,
+        "parent": None,
         "children": [],
         "created": t,
         "updated": t,
     }
-    first = {
-        "t": t, "event": "start", "from": None, "to": defn["initial"], "action": None,
-        "data": data, "actor": args.actor, "session": args.session,
-    }
-    if parent:
-        first["parent"] = parent["id"]
-    append_event(inst_dir, first)
-    lines = ["=> %s: %s" % (inst, defn["initial"])]
-    if parent:
-        pdir = inst_dir_of(project, parent["id"])
-        parent["status"] = "waiting"
-        parent["children"] = parent.get("children", []) + [inst]
-        parent["updated"] = t
-        append_event(pdir, {
-            "t": t, "event": None, "from": parent["state"], "to": parent["state"], "action": None,
-            "data": None, "actor": args.actor, "session": args.session, "child": inst,
-        })
-        write_json(os.path.join(pdir, "state.json"), parent)
-        lines.append("=> %s waits for %s" % (parent["id"], inst))
-    run_always(defn, state, inst_dir, args, t, lines)
+    apply_result(state, r)
+    append_event(inst_dir, {"t": t, "event": "start", "from": None, "to": state["state"], "move": None,
+                            "data": data, "actor": args.actor, "session": args.session})
+    for line in run.lines:
+        append_event(inst_dir, line)
     write_json(os.path.join(inst_dir, "state.json"), state)
-    if state["status"] == "done":
-        resume_parent(project, state, t, args, lines)
-    print("\n".join(lines))
+    print("=> %s: %s" % (inst, state["state"]))
     return 0
 
 
@@ -662,46 +710,44 @@ def cmd_status(args):
 def cmd_event(args):
     project = project_dir()
     inst_dir = choose_instance(project, args.instance)
-    raise Fail(NOT_YET)
     state = read_state(inst_dir)
-    defn = instance_definition(project, state)
     data = parse_json_arg(args.data, "--data")
-    current = state["state"]
     t = now()
-    transitions = defn["states"][current].get("events", {})
-    tr = transitions.get(args.name)
-    reason = None
+    current = state["state"]
+    reason, node, defn = None, None, None
     if state["status"] != "active":
         reason = "instance %s is %s" % (state["id"], state["status"])
-    elif tr is None:
-        allowed = ", ".join(sorted(transitions)) or "none"
-        reason = "event %s not allowed in %s (allowed: %s)" % (args.name, current, allowed)
-    elif not guard_ok(tr.get("guard"), dict(state["context"], **(data or {}))):
-        reason = "event %s in %s: guard %s not satisfied" % (args.name, current, tr["guard"])
+    else:
+        defn = instance_definition(project, state)
+        node = locate(defn, state["path"])[-1][2]
+        allowed = allowed_events(node)
+        merged = dict(state["context"], **(data or {}))
+        if args.name not in allowed:
+            reason = "event %s not allowed at %s (allowed: %s)" % (args.name, current, ", ".join(allowed) or "none")
+        elif kind_of(node) == "step" and not guard_ok(node.get("guard"), merged):
+            reason = "event %s at %s: guard %s not satisfied" % (args.name, current, node["guard"])
     if reason:
         append_event(inst_dir, {
-            "t": t, "event": args.name, "from": current, "to": None, "action": None,
+            "t": t, "event": args.name, "from": current, "to": None, "move": None,
             "data": data, "actor": args.actor, "session": args.session,
             "rejected": True, "reason": reason,
         })
         raise Rejected("%s: %s" % (state["id"], reason))
     state["context"].update(data or {})
-    lines = ["=> %s: %s --%s--> %s" % (state["id"], current, args.name, tr["target"])]
-    if tr["target"].startswith("workflow:"):
-        switch(project, state, tr["target"], t, args, lines)
+    run = Run(defn, state["context"], t, args)
+    if kind_of(node) == "step":
+        art, target = "next", None
     else:
-        enter(defn, state, tr["target"])
-    append_event(inst_dir, {
-        "t": t, "event": args.name, "from": current, "to": tr["target"],
-        "action": tr.get("action"), "data": data,
-        "actor": args.actor, "session": args.session,
-    })
-    run_always(defn, state, inst_dir, args, t, lines)
+        art, target = _move(node["events"][args.name], "event %s" % args.name)
+    r = run.move(state["path"], art, target)
+    apply_result(state, r)
+    append_event(inst_dir, {"t": t, "event": args.name, "from": current, "to": state["state"],
+                            "move": art, "data": data, "actor": args.actor, "session": args.session})
+    for line in run.lines:
+        append_event(inst_dir, line)
     state["updated"] = t
     write_json(os.path.join(inst_dir, "state.json"), state)
-    if state["status"] == "done":
-        resume_parent(project, state, t, args, lines)
-    print("\n".join(lines))
+    print("=> %s: %s --%s--> %s" % (state["id"], current, args.name, state["state"]))
     return 0
 
 
