@@ -1,0 +1,33 @@
+workflow: workflow-exploration
+short: ex
+title: Exploration
+initial: Zuhören
+states:
+  Zuhören:
+    lead: user
+    events:
+      gedanke: Einordnen
+      stopp: Rückschau
+      rapid-prototyping: workflow:workflow-rapid-prototyping
+  Einordnen:
+    lead: user
+    events:
+      besprechen: Einordnen
+      festhalten: Festhalten
+      verwerfen: Zuhören
+  Festhalten:
+    lead: assistant
+    events:
+      festgehalten: Zuhören
+  Rückschau:
+    lead: user
+    events:
+      rapid-prototyping: workflow:workflow-rapid-prototyping
+      ende: Abschluss
+  Abschluss:
+    lead: assistant
+    events:
+      abgeschlossen: Ende
+  Ende:
+    lead: none
+    final: true

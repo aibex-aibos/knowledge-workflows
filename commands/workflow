@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# knowledge-workflows: Hülle für "aibos --run workflow" (Spec 02, § 2).
+# aibos --run startet Befehle mit bash; die Engine ist Python ab 3.9, nur Standardbibliothek.
+pkg="${AIBOS_PACKAGE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+exec python3 -I "$pkg/engine.py" "$@"
