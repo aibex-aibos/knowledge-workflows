@@ -457,6 +457,51 @@ def run_always(defn, state, inst_dir, args, t, lines):
     raise Fail("more than 20 transitions without event in a row (loop in the definition?)")
 
 
+def inst_dir_of(project, inst):
+    return os.path.join(workflow_root(project), inst)
+
+
+def resume_parent(project, child, t, args, lines):
+    """Ein Kind-Lauf ist beendet: der wartende Eltern-Lauf läuft weiter (Spec 02, § 5)."""
+    parent_id = child.get("parent")
+    if not parent_id:
+        return
+    pdir = inst_dir_of(project, parent_id)
+    if not os.path.isfile(os.path.join(pdir, "state.json")):
+        return
+    parent = read_state(pdir)
+    if parent["status"] != "waiting":
+        return
+    others = [c for c in parent.get("children", []) if c != child["id"]]
+    for c in others:
+        cdir = inst_dir_of(project, c)
+        if os.path.isfile(os.path.join(cdir, "state.json")) and read_state(cdir)["status"] != "done":
+            return
+    parent["status"] = "active"
+    parent["updated"] = t
+    append_event(pdir, {
+        "t": t, "event": None, "from": parent["state"], "to": parent["state"], "action": None,
+        "data": None, "actor": args.actor, "session": args.session, "child": child["id"],
+    })
+    write_json(os.path.join(pdir, "state.json"), parent)
+    lines.append("=> %s: active again in %s (child %s done)" % (parent_id, parent["state"], child["id"]))
+
+
+def switch(project, state, target, t, args, lines):
+    """Übergang workflow:<name> (Spec 01, Wechsel): Rückkehr zum Eltern-Lauf oder Warten."""
+    name = target[len("workflow:"):]
+    parent_id = state.get("parent")
+    if parent_id:
+        pdir = inst_dir_of(project, parent_id)
+        if os.path.isfile(os.path.join(pdir, "state.json")) and read_state(pdir)["workflow"] == name:
+            state["status"] = "done"
+            lines.append("=> %s: done, back to %s" % (state["id"], parent_id))
+            return
+    state["status"] = "waiting"
+    lines.append("=> %s waits; start the next run with: aibos --run workflow start %s --parent %s"
+                 % (state["id"], name, state["id"]))
+
+
 def instance_definition(project, state):
     path = state["definition"]
     if not os.path.isabs(path):
@@ -473,8 +518,14 @@ def cmd_start(args):
     if defn["workflow"] != args.workflow:
         raise Fail("definition is for %s, not %s" % (defn["workflow"], args.workflow))
     data = parse_json_arg(args.input, "--input")
+    parent = None
     if args.parent:
-        raise Fail("--parent is not supported in this candidate")
+        pdir = inst_dir_of(project, args.parent)
+        if not os.path.isfile(os.path.join(pdir, "state.json")):
+            raise Fail("no instance %s" % args.parent)
+        parent = read_state(pdir)
+        if parent["status"] not in ("active", "waiting"):
+            raise Fail("parent %s is %s" % (args.parent, parent["status"]))
     context = dict(defn.get("context") or {})
     context.update(data or {})
     inst = new_id(project, defn["short"])
@@ -489,18 +540,34 @@ def cmd_start(args):
         "state": defn["initial"],
         "status": "active",
         "context": context,
-        "parent": None,
+        "parent": args.parent,
         "children": [],
         "created": t,
         "updated": t,
     }
-    append_event(inst_dir, {
+    first = {
         "t": t, "event": "start", "from": None, "to": defn["initial"], "action": None,
         "data": data, "actor": args.actor, "session": args.session,
-    })
+    }
+    if parent:
+        first["parent"] = parent["id"]
+    append_event(inst_dir, first)
     lines = ["=> %s: %s" % (inst, defn["initial"])]
+    if parent:
+        pdir = inst_dir_of(project, parent["id"])
+        parent["status"] = "waiting"
+        parent["children"] = parent.get("children", []) + [inst]
+        parent["updated"] = t
+        append_event(pdir, {
+            "t": t, "event": None, "from": parent["state"], "to": parent["state"], "action": None,
+            "data": None, "actor": args.actor, "session": args.session, "child": inst,
+        })
+        write_json(os.path.join(pdir, "state.json"), parent)
+        lines.append("=> %s waits for %s" % (parent["id"], inst))
     run_always(defn, state, inst_dir, args, t, lines)
     write_json(os.path.join(inst_dir, "state.json"), state)
+    if state["status"] == "done":
+        resume_parent(project, state, t, args, lines)
     print("\n".join(lines))
     return 0
 
@@ -557,19 +624,22 @@ def cmd_event(args):
             "rejected": True, "reason": reason,
         })
         raise Rejected("%s: %s" % (state["id"], reason))
-    if tr["target"].startswith("workflow:"):
-        raise Fail("transitions to another workflow are not supported in this candidate")
     state["context"].update(data or {})
-    enter(defn, state, tr["target"])
+    lines = ["=> %s: %s --%s--> %s" % (state["id"], current, args.name, tr["target"])]
+    if tr["target"].startswith("workflow:"):
+        switch(project, state, tr["target"], t, args, lines)
+    else:
+        enter(defn, state, tr["target"])
     append_event(inst_dir, {
         "t": t, "event": args.name, "from": current, "to": tr["target"],
         "action": tr.get("action"), "data": data,
         "actor": args.actor, "session": args.session,
     })
-    lines = ["=> %s: %s --%s--> %s" % (state["id"], current, args.name, tr["target"])]
     run_always(defn, state, inst_dir, args, t, lines)
     state["updated"] = t
     write_json(os.path.join(inst_dir, "state.json"), state)
+    if state["status"] == "done":
+        resume_parent(project, state, t, args, lines)
     print("\n".join(lines))
     return 0
 
