@@ -1,5 +1,5 @@
 name: knowledge-workflows
-version: 0.2.0-rc3
+version: 0.2.0-rc4
 type: knowledge
 description: "Workflow-Engine — Workflows als Zustandsmaschinen starten, Events prüfen und protokollieren, Zustand für Clients lesen (Prototyp von aibos --workflow)"
 requires:

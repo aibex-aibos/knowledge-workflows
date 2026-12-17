@@ -1,7 +1,7 @@
 """Workflow-Engine von knowledge-workflows (Spec 01 und 02 in KRW-Workflows).
 
 Python ab 3.9, nur Standardbibliothek. Aufruf über die Hülle commands/workflow:
-    aibos --run workflow start|event|status ...
+    aibos --run workflow start|event|status|tree ...
 """
 
 import argparse
@@ -843,6 +843,185 @@ def cmd_event(args):
     return 0
 
 
+# ---------------------------------------------------------------- tree (Spec 02, § 9)
+
+LOOP_MARK = "🟢 loop: "
+
+
+def _join(prefix, part):
+    return "%s / %s" % (prefix, part) if prefix else part
+
+
+class History:
+    """Stand und Verlauf eines Laufs aus state.json und events.jsonl."""
+
+    def __init__(self, state, lines):
+        self.current = state.get("state") if state and state.get("status") != "done" else None
+        self.done, self.skipped, self.paths, self.leaving = set(), set(), set(), []
+        for line in lines:
+            if line.get("rejected"):
+                continue
+            src, dst = line.get("from"), line.get("to")
+            for p in (src, dst):
+                if p and p != "done":
+                    self.paths.add(p)
+            if line.get("move") == "skip":
+                self.skipped.add(src)
+            elif line.get("event") not in (None, "start") and src:
+                self.done.add(src)
+                self.leaving.append((src, dst or "", line["event"]))
+            elif line.get("move") == "call" and src:
+                self.done.add(src)
+        if self.current:
+            self.paths.add(self.current)
+
+    def under(self, prefix):
+        return any(p == prefix or p.startswith(prefix + " / ") for p in self.paths)
+
+    def is_current(self, full):
+        return bool(self.current) and (self.current == full or self.current.startswith(full + " / "))
+
+    def mark(self, full, leaf):
+        if self.is_current(full):
+            return "current"
+        if full in self.skipped:
+            return "skipped"
+        if (full in self.done) if leaf else self.under(full):
+            return "done"
+        return "pending"
+
+    def runs_of(self, prefix, name):
+        pat = re.compile("^" + re.escape(_join(prefix, name)) + r"\[(\d+)\](?: / |$)")
+        return sorted({int(m.group(1)) for m in (pat.match(p) for p in self.paths) if m})
+
+    def exit_of(self, run_prefix):
+        event = None
+        for src, dst, ev in self.leaving:
+            inside = src.startswith(run_prefix + " / ") or src == run_prefix
+            if inside and not (dst == run_prefix or dst.startswith(run_prefix + " / ")):
+                event = ev
+        return event
+
+
+def tree_nodes(seq, prefix, hist):
+    result = []
+    for node in seq:
+        kind, name = kind_of(node), name_of(node)
+        item = {"kind": kind, "name": name}
+        for key in ("lead", "description", "when", "until", "steps", "event", "events", "workflow"):
+            if key in node and node[key] is not None:
+                item[key] = node[key]
+        if kind in ("step", "decide") and "lead" not in item:
+            item["lead"] = "assistant" if kind == "step" else "user"
+        full = _join(prefix, name)
+        if kind == "loop":
+            seen = hist.runs_of(prefix, name) if hist else []
+            cur = None
+            if hist and hist.current:
+                m = re.match("^" + re.escape(full) + r"\[(\d+)\](?: / |$)", hist.current)
+                cur = int(m.group(1)) if m else None
+            item["runs"] = []
+            for n in seen:
+                if n != cur:
+                    rp = "%s[%d]" % (full, n)
+                    item["runs"].append({"n": n, "exit": hist.exit_of(rp),
+                                         "children": tree_nodes(node["do"], rp, hist)})
+            if cur is not None:
+                item["current_n"] = cur
+                item["mark"] = "current"
+            else:
+                item["mark"] = "done" if seen else (
+                    "skipped" if hist and full in hist.skipped else "pending")
+            nxt = cur if cur is not None else (max(seen) + 1 if seen else 1)
+            item["children"] = tree_nodes(node["do"], "%s[%d]" % (full, nxt), hist if cur is not None else None)
+        elif kind == "group":
+            item["mark"] = hist.mark(full, False) if hist else "pending"
+            item["children"] = tree_nodes(node["do"], full, hist)
+        else:
+            item["mark"] = hist.mark(full, True) if hist else "pending"
+        result.append(item)
+    return result
+
+
+MARK_SIGN = {"done": "✓ ", "current": "▶ ", "skipped": "– ", "pending": ""}
+
+
+def tree_lines(items, indent, out):
+    for i, item in enumerate(items):
+        last = i == len(items) - 1
+        branch, cont = ("└─ ", "   ") if last else ("├─ ", "│  ")
+        label = MARK_SIGN[item["mark"]] + (LOOP_MARK if item["kind"] == "loop" else "") + item["name"]
+        if item.get("current_n"):
+            label += "[%d]" % item["current_n"]
+        if item["mark"] == "current" and item["kind"] in ("step", "decide", "call"):
+            hint = "<- %s" % item.get("lead", "assistant")
+        elif item.get("until"):
+            hint = "bis %s" % item["until"]
+        elif item.get("when"):
+            hint = "nur wenn %s" % item["when"]
+        else:
+            hint = ""
+        out.append((indent + branch + label, hint))
+        sub = indent + cont
+        runs = item.get("runs") or []
+        for j, run_ in enumerate(runs):
+            more = j < len(runs) - 1 or (item["mark"] != "done" and item.get("children"))
+            out.append((sub + ("├─ " if more else "└─ ") + "✓ %s[%d]" % (item["name"], run_["n"]),
+                        run_["exit"] or ""))
+        if item.get("children") and not (item["kind"] == "loop" and item["mark"] == "done"):
+            tree_lines(item["children"], sub, out)
+
+
+def render_tree(title, items):
+    out = []
+    tree_lines(items, "", out)
+    width = max([len(a) for a, _ in out] + [0]) + 3
+    lines = [title] + [(a.ljust(width) + b).rstrip() for a, b in out]
+    return "\n".join(lines)
+
+
+def read_events(inst_dir):
+    path = os.path.join(inst_dir, "events.jsonl")
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(x) for x in f if x.strip()]
+
+
+def cmd_tree(args):
+    project = project_dir()
+    state, lines = None, []
+    if args.definition or args.workflow:
+        path = find_definition(project, args.workflow or "", args.definition)
+        defn = load_definition(path)
+    else:
+        try:
+            inst_dir = choose_instance(project, args.instance)
+        except Fail as e:
+            raise Fail("%s; or name a definition with --definition or --workflow" % e)
+        state = read_state(inst_dir)
+        if state.get("format") != 2:  # Lauf von 0.1.0 (Spec 02, § 13)
+            if args.json:
+                print(json.dumps({"id": state["id"], "format": 1, "state": state["state"],
+                                  "status": state["status"]}, ensure_ascii=False, indent=2))
+            else:
+                print("=> %s: %s (run of format 1, no tree)" % (state["id"], state["state"]))
+            return 0
+        defn = instance_definition(project, state)
+        lines = read_events(inst_dir)
+    hist = History(state, lines) if state else None
+    items = tree_nodes(defn["do"], "", hist)
+    title = defn.get("title") or defn["workflow"]
+    if args.json:
+        out = {"workflow": defn["workflow"], "title": title, "children": items}
+        if state:
+            out.update({"id": state["id"], "state": state["state"], "status": state["status"]})
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        print(render_tree(title, items))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="aibos --run workflow")
     sub = parser.add_subparsers(dest="cmd")
@@ -865,13 +1044,18 @@ def main(argv=None):
     p = sub.add_parser("status")
     p.add_argument("--instance")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("tree")
+    p.add_argument("--instance")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--definition")
+    p.add_argument("--workflow")
 
     args = parser.parse_args(argv)
     if not args.cmd:
         parser.print_usage(sys.stderr)
         return 2
     try:
-        return {"start": cmd_start, "event": cmd_event, "status": cmd_status}[args.cmd](args)
+        return {"start": cmd_start, "event": cmd_event, "status": cmd_status, "tree": cmd_tree}[args.cmd](args)
     except Rejected as e:
         print("*** %s: %s" % (ENGINE, e), file=sys.stderr)
         return 1
