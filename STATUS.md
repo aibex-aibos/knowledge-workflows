@@ -1,12 +1,12 @@
-# STATUS — knowledge-workflows 0.1.0
+# STATUS — knowledge-workflows 0.2.0
 
-Umsetzungsplan: Memo 11 im Konzeptprojekt `K-Knowledge/KR-Rules/KRW-Workflows`, freigegeben von iHux am 2026-12-17.
+Implementierungsplan: Memo 23 im Konzeptprojekt `K-Knowledge/KR-Rules/KRW-Workflows`, freigegeben von iHux am 2026-12-17 (Memo 24). Stand von 0.1.0: Tag `v0.1.0-rc5`.
 
-| # | Schritt | Stand | Ergebnis |
+| # | Teilziel | Stand | Ergebnis |
 |---|---|---|---|
-| 1 | Paket-Repo anlegen | ☑ | Manifest, README, LICENSE, NOTICE |
-| 2 | Hülle, `engine.py`, `start`, `status`, Beispiele | ☑ | rc1; 19 Unit-Tests (KRW `@Test/`); Befund B1 behoben (Memo 12) |
-| 3 | `event`, Ablehnung, `--data`, Übergänge ohne Event | ☑ | rc2; 26 Unit-Tests |
-| 4 | mehrere Instanzen, Kind-Läufe, Wechsel | ☑ | rc3; 31 Unit-Tests |
-| 5 | Regel im Wissen, README vollständig | ☑ | rc4 |
-| 6 | Abnahme als Probe, `Report.md` | ☑ | rc5 abgenommen (KRW Memo 16) |
+| T1 | Baumformat lesen und prüfen, `examples/` umgestellt | ☐ | |
+| T2 | Ausführung des Baums: Pfad, Schleifen, `when`, Fortgang, Ablehnung | ☐ | |
+| T3 | Aufruf, Rückkehr, Läufe von 0.1.0 | ☐ | |
+| T4 | `tree` als Text und JSON | ☐ | |
+| T5 | Regel mit Commit der Laufdateien, README, `anja-pruefen` | ☐ | |
+| T6 | Abnahme als Probe, `Report.md` | ☐ | |
