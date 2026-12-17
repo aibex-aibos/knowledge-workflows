@@ -1,0 +1,12 @@
+# STATUS — knowledge-workflows 0.1.0
+
+Umsetzungsplan: Memo 11 im Konzeptprojekt `K-Knowledge/KR-Rules/KRW-Workflows`, freigegeben von iHux am 2026-12-17.
+
+| # | Schritt | Stand | Ergebnis |
+|---|---|---|---|
+| 1 | Paket-Repo anlegen | ☑ | Manifest, README, LICENSE, NOTICE |
+| 2 | Hülle, `engine.py`, `start`, `status`, Beispiele | ☐ | |
+| 3 | `event`, Ablehnung, `--data`, Übergänge ohne Event | ☐ | |
+| 4 | mehrere Instanzen, Kind-Läufe, Wechsel | ☐ | |
+| 5 | Regel im Wissen, README vollständig | ☐ | |
+| 6 | Abnahme als Probe, `Report.md` | ☐ | |

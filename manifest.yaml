@@ -1,0 +1,10 @@
+name: knowledge-workflows
+version: 0.1.0
+type: knowledge
+description: "Workflow-Engine — Workflows als Zustandsmaschinen starten, Events prüfen und protokollieren, Zustand für Clients lesen (Prototyp von aibos --workflow)"
+requires:
+  aibos: ">=0.9,<1.0"
+contents:
+  commands: [workflow]
+  knowledge: true
+license: Apache-2.0
