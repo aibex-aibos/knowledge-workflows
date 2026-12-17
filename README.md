@@ -1,6 +1,6 @@
 # knowledge-workflows
 
-Workflow-Engine für AIbex AIBOS: Workflows als Zustandsmaschinen starten, Events gegen die Definition prüfen, ungültige ablehnen und alles protokollieren. Clients wie AIBOS-Studio lesen Struktur und Zustand und zeichnen den Workflow. Prototyp der künftigen Kernel-Funktion `aibos --workflow`.
+Workflow-Engine für AIbex AIBOS: Workflows als strukturierten Baum ausführen, Events gegen die Definition prüfen, ungültige ablehnen und alles protokollieren. Clients wie AIBOS-Studio lesen mit `tree --json` den Baum mit Stand und Verlauf und zeichnen ihn. Prototyp der künftigen Kernel-Funktion `aibos --workflow`.
 
 ## Voraussetzung
 
@@ -8,9 +8,13 @@ AIBOS 0.9 oder neuer unter 1.0, Vault gebunden; `python3` ab 3.9 (nur Standardbi
 
 ## Holen
 
+Die Version 0.2.0 ist eine Beta; geholt wird sie mit Bereich und Schalter:
+
 ```bash
-~/.aibos/bin/aibos --fetch knowledge-workflows
+AIBOS_PRERELEASE=1 ~/.aibos/bin/aibos --fetch "knowledge-workflows~=0.2.0"
 ```
+
+Läufe der Beta 0.1.0 (flache Zustandsmaschine) lassen sich mit 0.2.0 nur lesen; führe sie vor dem Wechsel zu Ende.
 
 ## Inhalt
 
@@ -27,17 +31,18 @@ AIBOS 0.9 oder neuer unter 1.0, Vault gebunden; `python3` ab 3.9 (nur Standardbi
 ~/.aibos/bin/aibos --run workflow start <workflow> [--definition <pfad>] [--input <json>] [--parent <kennung>] [--actor user|assistant] [--session <id>]
 ~/.aibos/bin/aibos --run workflow event <name> [--data <json>] [--instance <kennung>] [--actor user|assistant] [--session <id>]
 ~/.aibos/bin/aibos --run workflow status [--instance <kennung>] [--json]
+~/.aibos/bin/aibos --run workflow tree [--instance <kennung>] [--json] [--definition <pfad> | --workflow <name>]
 ```
 
 Exit 0 heißt ausgeführt, 1 Event abgelehnt, 2 Aufruf falsch. Ohne `--definition` sucht `start` die Datei `@/@!Package/<workflow>/workflow.yaml` vom Projekt aufwärts.
 
 ## Dateien im Projekt
 
-Je Instanz `<projekt>/.aibos/workflow/<kennung>/` mit `state.json` (Zustand, Kontext, Status `active`, `waiting` oder `done`) und `events.jsonl` (jedes Event, auch abgelehnte). `status --json` liefert beides zusammen mit der Definition.
+Je Instanz `<projekt>/.aibos/workflow/<kennung>/` mit `state.json` (Pfad als Stand, Kontext, Status `active`, `waiting` oder `done`) und `events.jsonl` (jedes Event, auch abgelehnte). Die Dateien gehören ins Repo des Projekts. `status --json` liefert den Stand mit der Definition, `tree --json` den Baum mit Verlauf.
 
 ## Definitionen
 
-`workflow.yaml` folgt einer Untermenge von YAML, die die Engine ohne PyYAML liest: Abbildungen, Listen, einzeilige `[…]` und `{…}`, Zeichenketten, ganze Zahlen, `true`, `false`, `null`, Kommentare. Die Wörter `yes`, `no`, `on`, `off` stehen nur in Anführungszeichen. Aufbau siehe die Beispiele.
+Eine Definition ist ein Baum aus `step` (Arbeit des Assistenten), `decide` (Entscheidung des Users), `loop`, `group` und `call`; Fortgänge sind `next`, `exit`, `repeat`, `end` und `call`. `workflow.yaml` folgt einer Untermenge von YAML, die die Engine ohne PyYAML liest: Abbildungen, Listen, einzeilige `[…]` und `{…}` ohne Verschachtelung, Zeichenketten, ganze Zahlen, `true`, `false`, `null`, Kommentare. Die Wörter `yes`, `no`, `on`, `off` und Werte mit `?` in einzeiligen Listen stehen in Anführungszeichen. Aufbau siehe die Beispiele.
 
 ## Lizenz
 

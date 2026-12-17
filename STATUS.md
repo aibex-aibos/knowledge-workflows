@@ -8,5 +8,5 @@ Implementierungsplan: Memo 23 im Konzeptprojekt `K-Knowledge/KR-Rules/KRW-Workfl
 | T2 | Ausführung des Baums: Pfad, Schleifen, `when`, Fortgang, Ablehnung | ☑ | rc2; 50 Unit-Tests (45 laufen, 5 bis T3 übersprungen); `call` und `--parent` melden bis T3 Exit 2 |
 | T3 | Aufruf, Rückkehr, Läufe von 0.1.0 | ☑ | rc3; 49 Unit-Tests, keiner übersprungen |
 | T4 | `tree` als Text und JSON | ☑ | rc4; 55 Unit-Tests |
-| T5 | Regel mit Commit der Laufdateien, README, `anja-pruefen` | ☐ | |
+| T5 | Regel mit Commit der Laufdateien, README, `anja-pruefen` | ☑ | rc5; Regel und README für den Baum; `anja-pruefen` ohne Befund; A12–A14 headless (KRW Memo 29) |
 | T6 | Abnahme als Probe, `Report.md` | ☐ | |
