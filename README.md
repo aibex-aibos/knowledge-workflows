@@ -8,10 +8,8 @@ AIBOS 0.9 oder neuer unter 1.0, Vault gebunden; `python3` ab 3.9 (nur Standardbi
 
 ## Holen
 
-Die Version 0.2.0 ist eine Beta; geholt wird sie mit Bereich und Schalter:
-
 ```bash
-AIBOS_PRERELEASE=1 ~/.aibos/bin/aibos --fetch "knowledge-workflows~=0.2.0"
+~/.aibos/bin/aibos --fetch knowledge-workflows
 ```
 
 Läufe der Beta 0.1.0 (flache Zustandsmaschine) lassen sich mit 0.2.0 nur lesen; führe sie vor dem Wechsel zu Ende.
