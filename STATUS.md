@@ -10,3 +10,4 @@ Implementierungsplan: Memo 23 im Konzeptprojekt `K-Knowledge/KR-Rules/KRW-Workfl
 | T4 | `tree` als Text und JSON | ☑ | rc4; 55 Unit-Tests |
 | T5 | Regel mit Commit der Laufdateien, README, `anja-pruefen` | ☑ | rc5; Regel und README für den Baum; `anja-pruefen` ohne Befund; A12–A14 headless (KRW Memo 29) |
 | T6 | Abnahme als Probe, `Report.md` | ☑ | rc5 abgenommen ohne Befund (KRW Memo 30, `@Plan/Report.md` 2.0) |
+| S1 | Ticket `2026-12-20-0047`: Läufe im Projekt der Session (Rapid Prototyping `rp-2026-12-20-01`) | ☑ | rc6; 58 Unit-Tests |

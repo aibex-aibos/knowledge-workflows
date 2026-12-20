@@ -1,5 +1,5 @@
 name: knowledge-workflows
-version: 0.2.0-rc5
+version: 0.2.0-rc6
 type: knowledge
 description: "Workflow-Engine — Workflows als strukturierten Baum ausführen, Events prüfen und protokollieren, Baum mit Stand für Clients ausgeben (Prototyp von aibos --workflow)"
 requires:

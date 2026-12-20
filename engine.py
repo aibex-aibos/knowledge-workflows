@@ -360,6 +360,19 @@ def validate(defn, path):
 # ---------------------------------------------------------------- Projekt und Dateien (Spec 02)
 
 def project_dir():
+    """Projekt der Session: vom Arbeitsverzeichnis aufwärts der erste Ordner mit @/ (Spec 02, § 2).
+
+    aibos --run setzt AIBOS_PROJECT auf den Masterspace, in dem das Paket geholt ist, etwa die
+    Vault-Root; das ist nicht das Projekt der Session (Ticket 2026-12-20-0047). AIBOS_PROJECT gilt
+    nur, wenn über dem Arbeitsverzeichnis kein Ordner mit @/ liegt."""
+    d = os.path.abspath(os.getcwd())
+    while True:
+        if os.path.isdir(os.path.join(d, "@")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
     return os.path.abspath(os.environ.get("AIBOS_PROJECT") or os.getcwd())
 
 
