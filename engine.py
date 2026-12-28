@@ -1035,6 +1035,11 @@ def tree_lines(items, indent, out):
             hint = "nur wenn %s" % item["when"]
         else:
             hint = ""
+        branches = item.get("branches") or []
+        if len(branches) == 1:  # F43: ein Zweig hängt direkt unter der Frage; rechts „bei <event>“
+            b = branches[0]
+            then = "" if b["then"] == "next" else ", dann %s" % _then_text(b["then"])
+            hint += (" · " if hint else "") + "bei %s%s" % (b["event"], then)
         out.append((indent + branch + label, hint))
         sub = indent + cont
         runs = item.get("runs") or []
@@ -1044,13 +1049,18 @@ def tree_lines(items, indent, out):
                         run_["exit"] or ""))
         if item.get("children") and not (item["kind"] == "loop" and item["mark"] == "done"):
             tree_lines(item["children"], sub, out)
-        branches = item.get("branches") or []
-        for j, b in enumerate(branches):  # F41: je Zweig eine Zeile „(event)“, darunter seine Kinder
+        if len(branches) == 1:
+            tree_lines(branches[0]["children"], sub, out)
+            continue
+        for j, b in enumerate(branches):  # F41: bei mehreren Zweigen je Zweig eine Zeile „(event)“
             blast = j == len(branches) - 1
-            bhint = "" if b["then"] == "next" else "dann %s" % (
-                b["then"] if isinstance(b["then"], str) else "%s %s" % next(iter(b["then"].items())))
+            bhint = "" if b["then"] == "next" else "dann %s" % _then_text(b["then"])
             out.append((sub + ("└─ " if blast else "├─ ") + MARK_SIGN[b["mark"]] + "(%s)" % b["event"], bhint))
             tree_lines(b["children"], sub + ("   " if blast else "│  "), out)
+
+
+def _then_text(then):
+    return then if isinstance(then, str) else "%s %s" % next(iter(then.items()))
 
 
 def render_tree(title, items):
