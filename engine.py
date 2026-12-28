@@ -362,9 +362,11 @@ def validate(defn, path):
     for key in ("workflow", "short", "do"):
         if key not in defn:
             raise Fail("%s: missing key %s" % (path, key))
-    unknown = set(defn) - {"workflow", "short", "title", "context", "do"}
+    unknown = set(defn) - {"workflow", "short", "title", "icon", "context", "do"}
     if unknown:
         raise Fail("%s: unknown keys %s" % (path, ", ".join(sorted(unknown))))
+    if "icon" in defn and (not isinstance(defn["icon"], str) or not defn["icon"].strip()):
+        raise Fail("%s: icon must be a text" % path)  # F44: Symbol des ganzen Workflows
     if not SHORT_RE.match(str(defn["short"])):
         raise Fail("%s: short must be 1-8 lowercase letters" % path)
     if defn.get("context") is not None and not isinstance(defn["context"], dict):
@@ -1027,19 +1029,21 @@ def tree_lines(items, indent, out):
             label = MARK_SIGN[item["mark"]] + (LOOP_MARK if item["kind"] == "loop" else "") + item["name"]
         if item.get("current_n"):
             label += "[%d]" % item["current_n"]
-        if item["mark"] == "current" and item["kind"] in ("step", "decide", "call"):
-            hint = "<- %s" % item.get("lead", "assistant")
-        elif item.get("until"):
-            hint = "bis %s" % item["until"]
-        elif item.get("when"):
-            hint = "nur wenn %s" % item["when"]
-        else:
-            hint = ""
+        current = item["mark"] == "current" and item["kind"] in ("step", "decide", "call")
+        parts = ["<- %s" % item.get("lead", "assistant")] if current else []
         branches = item.get("branches") or []
-        if len(branches) == 1:  # F43: ein Zweig hängt direkt unter der Frage; rechts „bei <event>“
-            b = branches[0]
-            then = "" if b["then"] == "next" else ", dann %s" % _then_text(b["then"])
-            hint += (" · " if hint else "") + "bei %s%s" % (b["event"], then)
+        if item.get("description"):  # F45: die description ersetzt den abgeleiteten Kommentar
+            parts.append(str(item["description"]))
+        else:
+            if not current and item.get("until"):
+                parts.append("bis %s" % item["until"])
+            elif not current and item.get("when"):
+                parts.append("nur wenn %s" % item["when"])
+            if len(branches) == 1:  # F43: ein Zweig hängt direkt unter der Frage; rechts „bei <event>“
+                b = branches[0]
+                then = "" if b["then"] == "next" else ", dann %s" % _then_text(b["then"])
+                parts.append("bei %s%s" % (b["event"], then))
+        hint = " · ".join(parts)
         out.append((indent + branch + label, hint))
         sub = indent + cont
         runs = item.get("runs") or []
@@ -1105,11 +1109,13 @@ def cmd_tree(args):
     title = defn.get("title") or defn["workflow"]
     if args.json:
         out = {"workflow": defn["workflow"], "title": title, "children": items}
+        if defn.get("icon"):
+            out["icon"] = defn["icon"]
         if state:
             out.update({"id": state["id"], "state": state["state"], "status": state["status"]})
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
-        print(render_tree(title, items))
+        print(render_tree("%s %s" % (defn["icon"], title) if defn.get("icon") else title, items))
     return 0
 
 
