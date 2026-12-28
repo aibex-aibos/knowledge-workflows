@@ -12,7 +12,7 @@ AIBOS 0.9 oder neuer unter 1.0, Vault gebunden; `python3` ab 3.9 (nur Standardbi
 ~/.aibos/bin/aibos --fetch knowledge-workflows
 ```
 
-Läufe der Beta 0.1.0 (flache Zustandsmaschine) lassen sich mit 0.2.0 nur lesen; führe sie vor dem Wechsel zu Ende.
+Läufe der Beta 0.1.0 (flache Zustandsmaschine) lassen sich ab 0.2.0 nur lesen; führe sie vor dem Wechsel zu Ende.
 
 ## Inhalt
 
