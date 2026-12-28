@@ -225,12 +225,13 @@ def load_yaml(path):
 
 KINDS = ("step", "decide", "loop", "group", "call")
 NODE_KEYS = {
-    "step": {"lead", "description", "event", "guard", "steps", "when"},
-    "decide": {"lead", "description", "events", "when"},
-    "loop": {"description", "until", "do", "when"},
-    "group": {"description", "do", "when"},
-    "call": {"description", "workflow", "when"},
+    "step": {"lead", "description", "event", "guard", "steps", "when", "icon"},
+    "decide": {"lead", "description", "events", "when", "icon"},
+    "loop": {"description", "until", "do", "when", "icon"},
+    "group": {"description", "do", "when", "icon"},
+    "call": {"description", "workflow", "when", "icon"},
 }
+BRANCH_KEYS = {"do", "then"}
 NODE_LEADS = ("user", "assistant")
 MOVES = ("next", "exit", "repeat", "end")
 MOVE_KEYS = ("exit", "repeat", "call")
@@ -258,7 +259,19 @@ def _move(raw, where):
         (key, value), = raw.items()
         if key in MOVE_KEYS and isinstance(value, str) and value:
             return key, value
-    raise Fail("%s: a move is next, exit, repeat, end or {exit|repeat|call: name}" % where)
+    raise Fail("%s: a move is next, exit, repeat, end, {exit|repeat|call: name} or {do: [...], then: move}" % where)
+
+
+def is_branch(raw):
+    """Zweig eines decide (Spec 01, Bausteine): {do: [...], then: <fortgang>}."""
+    return isinstance(raw, dict) and "do" in raw
+
+
+def event_move(raw, where):
+    """Fortgang eines Events; bei einem Zweig der Fortgang nach seinen Kindern (then, Standard next)."""
+    if is_branch(raw):
+        return _move(raw.get("then", "next"), where)
+    return _move(raw, where)
 
 
 def _node(node, where, loops, info):
@@ -277,6 +290,8 @@ def _node(node, where, loops, info):
     if unknown:
         raise Fail("%s: unknown keys %s" % (where, ", ".join(sorted(unknown))))
     _guard(node.get("when"), where, "when")
+    if "icon" in node and (not isinstance(node["icon"], str) or not node["icon"].strip()):
+        raise Fail("%s: icon must be a text" % where)
     if "lead" in node and node["lead"] not in NODE_LEADS:
         raise Fail("%s: lead must be user or assistant" % where)
     if kind == "step":
@@ -293,7 +308,12 @@ def _node(node, where, loops, info):
             raise Fail("%s: a decide needs events" % where)
         for event, raw in events.items():
             ev = _event_name(event, where)
-            art, target = _move(raw, "%s, event %s" % (where, ev))
+            if is_branch(raw):
+                unknown = set(raw) - BRANCH_KEYS
+                if unknown:
+                    raise Fail("%s, event %s: unknown keys %s" % (where, ev, ", ".join(sorted(unknown))))
+                _seq(raw["do"], "%s (%s)" % (where, ev), loops, info)
+            art, target = event_move(raw, "%s, event %s" % (where, ev))
             if art in ("exit", "repeat"):
                 if not loops:
                     raise Fail("%s, event %s: %s outside of a loop" % (where, ev, art))
@@ -511,7 +531,11 @@ def name_of(node):
 
 
 def frame_text(frame):
-    return "%s[%d]" % (frame["node"], frame["n"]) if "n" in frame else frame["node"]
+    if "n" in frame:
+        return "%s[%d]" % (frame["node"], frame["n"])
+    if "branch" in frame:
+        return "%s (%s)" % (frame["node"], frame["branch"])
+    return frame["node"]
 
 
 def path_text(path):
@@ -528,7 +552,13 @@ def locate(defn, path):
         else:
             raise Fail("path %s does not fit the definition (changed during the run?)" % path_text(path))
         result.append((seq, i, node))
-        seq = node.get("do") or []
+        if "branch" in frame:
+            raw = (node.get("events") or {}).get(frame["branch"])
+            if not is_branch(raw):
+                raise Fail("path %s does not fit the definition (changed during the run?)" % path_text(path))
+            seq = raw["do"]
+        else:
+            seq = node.get("do") or []
     return result
 
 
@@ -593,8 +623,18 @@ class Run:
                 prefix = prefix[:-1] + [{"node": frame["node"], "n": frame["n"] + 1}]
                 seq, i = cnode["do"], 0
                 self.tick()
+            elif "branch" in frame:  # Zweig eines decide zu Ende: es gilt then (Spec 02, § 6)
+                art, target = event_move(cnode["events"][frame["branch"]], "event %s" % frame["branch"])
+                if art != "next":
+                    return self.move(prefix[:-1] + [{"node": frame["node"]}], art, target)
+                seq, i, prefix = cseq, cidx + 1, prefix[:-1]
             else:
                 seq, i, prefix = cseq, cidx + 1, prefix[:-1]
+
+    def branch(self, path, event):
+        """Event mit Zweig am decide am Ende von path: erst die Kinder des Zweigs."""
+        prefix = path[:-1] + [{"node": path[-1]["node"], "branch": event}]
+        return self.run_from(locate(self.defn, prefix)[-1][2]["events"][event]["do"], 0, prefix)
 
     def after(self, path):
         """Nächster Knoten nach dem Knoten am Ende von path."""
@@ -838,9 +878,13 @@ def cmd_event(args):
     run = Run(defn, state["context"], t, args)
     if kind_of(node) == "step":
         art, target = "next", None
+        r = run.move(state["path"], art, target)
+    elif is_branch(node["events"][args.name]):
+        art = "branch"
+        r = run.branch(state["path"], args.name)
     else:
         art, target = _move(node["events"][args.name], "event %s" % args.name)
-    r = run.move(state["path"], art, target)
+        r = run.move(state["path"], art, target)
     out = []
     settle(project, state, r, run, out)
     append_event(inst_dir, {"t": t, "event": args.name, "from": current, "to": state["state"],
@@ -921,9 +965,12 @@ def tree_nodes(seq, prefix, hist):
     for node in seq:
         kind, name = kind_of(node), name_of(node)
         item = {"kind": kind, "name": name}
-        for key in ("lead", "description", "when", "until", "steps", "event", "events", "workflow"):
+        for key in ("icon", "lead", "description", "when", "until", "steps", "event", "workflow"):
             if key in node and node[key] is not None:
                 item[key] = node[key]
+        if kind == "decide":  # bei einem Zweig steht unter events nur then; die Kinder unter branches
+            item["events"] = {ev: ({"then": raw.get("then", "next")} if is_branch(raw) else raw)
+                              for ev, raw in node["events"].items()}
         if kind in ("step", "decide") and "lead" not in item:
             item["lead"] = "assistant" if kind == "step" else "user"
         full = _join(prefix, name)
@@ -952,6 +999,17 @@ def tree_nodes(seq, prefix, hist):
             item["children"] = tree_nodes(node["do"], full, hist)
         else:
             item["mark"] = hist.mark(full, True) if hist else "pending"
+            branches = [(ev, raw) for ev, raw in (node.get("events") or {}).items() if is_branch(raw)]
+            if branches:
+                item["branches"] = []
+                for ev, raw in branches:
+                    bp = "%s (%s)" % (full, ev)
+                    item["branches"].append({
+                        "event": ev, "then": raw.get("then", "next"),
+                        "mark": hist.mark(bp, False) if hist else "pending",
+                        "children": tree_nodes(raw["do"], bp, hist)})
+                if any(b["mark"] == "current" for b in item["branches"]):
+                    item["mark"] = "done"
         result.append(item)
     return result
 
@@ -963,7 +1021,10 @@ def tree_lines(items, indent, out):
     for i, item in enumerate(items):
         last = i == len(items) - 1
         branch, cont = ("└─ ", "   ") if last else ("├─ ", "│  ")
-        label = MARK_SIGN[item["mark"]] + (LOOP_MARK if item["kind"] == "loop" else "") + item["name"]
+        if item.get("icon"):  # F41: das Symbol ersetzt die Marke der Schleife
+            label = MARK_SIGN[item["mark"]] + item["icon"] + " " + item["name"]
+        else:
+            label = MARK_SIGN[item["mark"]] + (LOOP_MARK if item["kind"] == "loop" else "") + item["name"]
         if item.get("current_n"):
             label += "[%d]" % item["current_n"]
         if item["mark"] == "current" and item["kind"] in ("step", "decide", "call"):
@@ -983,6 +1044,13 @@ def tree_lines(items, indent, out):
                         run_["exit"] or ""))
         if item.get("children") and not (item["kind"] == "loop" and item["mark"] == "done"):
             tree_lines(item["children"], sub, out)
+        branches = item.get("branches") or []
+        for j, b in enumerate(branches):  # F41: je Zweig eine Zeile „(event)“, darunter seine Kinder
+            blast = j == len(branches) - 1
+            bhint = "" if b["then"] == "next" else "dann %s" % (
+                b["then"] if isinstance(b["then"], str) else "%s %s" % next(iter(b["then"].items())))
+            out.append((sub + ("└─ " if blast else "├─ ") + MARK_SIGN[b["mark"]] + "(%s)" % b["event"], bhint))
+            tree_lines(b["children"], sub + ("   " if blast else "│  "), out)
 
 
 def render_tree(title, items):
