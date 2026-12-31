@@ -381,6 +381,16 @@ def validate(defn, path):
 
 # ---------------------------------------------------------------- Projekt und Dateien (Spec 02)
 
+def given_project(path):
+    """F50: --project für tree und status; der Ordner muss @/ haben."""
+    if not path:
+        return project_dir()
+    d = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isdir(os.path.join(d, "@")):
+        raise Fail("--project %s is not a project (no @/)" % path)
+    return d
+
+
 def project_dir():
     """Projekt der Session: vom Arbeitsverzeichnis aufwärts der erste Ordner mit @/ (Spec 02, § 2).
 
@@ -815,7 +825,7 @@ def cmd_start(args):
 
 
 def cmd_status(args):
-    project = project_dir()
+    project = given_project(args.project)
     instances = all_instances(project)
     chosen = None
     try:
@@ -1218,7 +1228,7 @@ def read_events(inst_dir):
 
 
 def cmd_tree(args):
-    project = project_dir()
+    project = given_project(args.project)
     state, lines = None, []
     if args.definition or args.workflow:
         path = find_definition(project, args.workflow or "", args.definition)
@@ -1284,12 +1294,14 @@ def main(argv=None):
     p = sub.add_parser("status")
     p.add_argument("--instance")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--project")
     p = sub.add_parser("tree")
     p.add_argument("--instance")
     p.add_argument("--json", action="store_true")
     p.add_argument("--definition")
     p.add_argument("--workflow")
     p.add_argument("--assistant")
+    p.add_argument("--project")
 
     args = parser.parse_args(argv)
     if not args.cmd:
