@@ -1075,6 +1075,140 @@ def render_tree(title, items):
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- Workflows des Assistenten (Spec 02, § 9, available)
+
+AVAILABLE_KEYS = ("title", "icon", "start", "workflow", "description")
+
+
+def _is_vault_root(d):
+    if os.path.isfile(os.path.join(d, ".aibos", "workspace.yaml")):
+        return True
+    try:
+        with open(os.path.join(d, ".aibos", "config.yaml"), encoding="utf-8") as f:
+            return any(re.match(r"^aibos:", line) for line in f)
+    except OSError:
+        return False
+
+
+def chain_dirs(project):
+    """Masterspaces vom Projekt aufwärts bis zur Vault-Root (Ordner mit @/)."""
+    result, d = [], os.path.abspath(project)
+    while True:
+        if os.path.isdir(os.path.join(d, "@")):
+            result.append(d)
+        if _is_vault_root(d):
+            break
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return result
+
+
+def _config_assistant(d):
+    try:
+        with open(os.path.join(d, ".aibos", "config.yaml"), encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"^assistant:\s*(.*?)\s*(#.*)?$", line.rstrip("\n"))
+                if m:
+                    return m.group(1).strip("\"'") or None
+    except OSError:
+        pass
+    return None
+
+
+def project_assistant(chain):
+    """F48: assistant: der Kette (Spec 03 des Kernels, Zuordnung); fehlt der Schlüssel, gilt inherit."""
+    for d in chain:
+        value = _config_assistant(d)
+        if value in (None, "inherit"):
+            continue
+        return None if value == "none" else value
+    return None
+
+
+def assistant_file(chain, name):
+    for d in chain:  # nächstgelegener Masterspace, darin der lokale Assistent vor dem Paket
+        local = os.path.join(d, "@", "@!Assistant", name, "ASSISTANT.md")
+        if os.path.isfile(local):
+            return local
+        pkgs = os.path.join(d, "@", "@!Package")
+        if os.path.isdir(pkgs):
+            for pkg in sorted(os.listdir(pkgs)):
+                cand = os.path.join(pkgs, pkg, "assistants", name, "ASSISTANT.md")
+                if os.path.isfile(cand):
+                    return cand
+    return None
+
+
+def _frontmatter(path):
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if not text.startswith("---\n"):
+        return []
+    end = text.find("\n---", 3)
+    return text[4:end if end >= 0 else len(text)].splitlines()
+
+
+def read_available(path):
+    """F46: workflows: im Frontmatter, je Eintrag `<id>: {title, icon, start, workflow, description}`.
+
+    Gelesen wird nur dieser Block (das übrige Frontmatter darf Blocktexte haben)."""
+    lines = _frontmatter(path)
+    title = next((m.group(1).strip("\"'") for m in (re.match(r"^title:\s*(.+?)\s*$", l) for l in lines) if m), None)
+    block, inside = [], False
+    for line in lines:
+        if re.match(r"^workflows:\s*$", line):
+            inside = True
+            continue
+        if inside:
+            if line.strip() and not line[0].isspace():
+                break
+            block.append(line)
+    if not inside:
+        return title, []
+    data = parse_yaml("workflows:\n" + "\n".join(block) + "\n").get("workflows") or {}
+    if not isinstance(data, dict):
+        raise Fail("%s: workflows must be a mapping id: {title: …}" % path)
+    result = []
+    for wid, entry in data.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("title"), str) or not entry["title"]:
+            raise Fail("%s: workflows / %s needs a title" % (path, wid))
+        unknown = set(entry) - set(AVAILABLE_KEYS)
+        if unknown:
+            raise Fail("%s: workflows / %s: unknown keys %s" % (path, wid, ", ".join(sorted(unknown))))
+        item = {"id": str(wid)}
+        item.update({k: str(entry[k]) for k in AVAILABLE_KEYS if entry.get(k) not in (None, "")})
+        result.append(item)
+    return title, result
+
+
+def available(project, name=None):
+    """(Name, Titel, Liste) des Assistenten; ohne Assistent oder ohne Liste eine leere Liste."""
+    chain = chain_dirs(project)
+    name = name or project_assistant(chain)
+    if not name:
+        return None, None, []
+    path = assistant_file(chain, name)
+    if not path:
+        raise Fail("assistant %s not found in the chain of %s" % (name, project))
+    title, items = read_available(path)
+    return name, title or name, items
+
+
+def render_available(name, title, items):
+    head = "%s: kein laufender Workflow" % title if name else "Kein laufender Workflow"
+    out = []
+    for i, it in enumerate(items):
+        label = ("%s %s" % (it["icon"], it["title"])) if it.get("icon") else it["title"]
+        out.append((("└─ " if i == len(items) - 1 else "├─ ") + label,
+                    it.get("description") or ("„%s“" % it["start"] if it.get("start") else "")))
+    if not out:
+        return head
+    width = max(len(a) for a, _ in out) + 3
+    return "\n".join([head] + [(a.ljust(width) + b).rstrip() for a, b in out])
+
+
 def read_events(inst_dir):
     path = os.path.join(inst_dir, "events.jsonl")
     if not os.path.isfile(path):
@@ -1090,6 +1224,15 @@ def cmd_tree(args):
         path = find_definition(project, args.workflow or "", args.definition)
         defn = load_definition(path)
     else:
+        running = [s for s in all_instances(project) if s.get("status") in ("active", "waiting")]
+        if not args.instance and not running:  # F47: kein Lauf, also die Workflows des Assistenten
+            name, title, items = available(project, args.assistant)
+            if args.json:
+                print(json.dumps({"status": "idle", "assistant": name, "title": title, "available": items},
+                                 ensure_ascii=False, indent=2))
+            else:
+                print(render_available(name, title, items))
+            return 0
         try:
             inst_dir = choose_instance(project, args.instance)
         except Fail as e:
@@ -1146,6 +1289,7 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p.add_argument("--definition")
     p.add_argument("--workflow")
+    p.add_argument("--assistant")
 
     args = parser.parse_args(argv)
     if not args.cmd:
