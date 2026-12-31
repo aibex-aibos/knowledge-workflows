@@ -12,9 +12,11 @@ Das Paket `knowledge-workflows` führt Workflows aus: Eine Definition `workflow.
 | Ereignis melden | `<aibos> --run workflow event <name> [--data <json>] [--instance <kennung>] --actor <wer>` |
 | Stand lesen | `<aibos> --run workflow status [--instance <kennung>] [--json]` |
 | Baum mit Stand und Verlauf | `<aibos> --run workflow tree [--instance <kennung>] [--json]` |
+| Stand für den Session-Start (Startbefehl eines Assistenten) | `start: aibos --run workflow init` im Frontmatter der `ASSISTANT.md`; AIBOS ab 0.13 führt ihn aus und stellt die Ausgabe als Block `AIBOS-ASSISTANT-START` in den Kontext |
 
 - `<workflow>` ist der Name des Workflow-Pakets, z. B. `workflow-rapid-prototyping`. Gibt es das Paket nicht, aber eine Definitionsdatei, nimmst du `--definition` mit dem vollen Pfad. Beispiele liegen im Ordner `examples/` dieses Pakets (`@/@!Package/knowledge-workflows/examples/` in der Kette).
 - `--actor user`, wenn das Event eine Entscheidung oder Antwort des Users wiedergibt (etwa „Test ok“), sonst `--actor assistant`.
+- **Startbefehl:** Steht in deinem Kontext ein Block `AIBOS-ASSISTANT-START` mit der Ausgabe von `init`, kennst du daraus die laufenden Workflows und deine Workflows mit dem Satz zum Starten; du rufst dafür kein Werkzeug auf.
 - `--instance` brauchst du nur, wenn mehrere Instanzen aktiv sind; die Engine sagt es dir dann (Exit 2 mit den Kennungen).
 
 ## Wann

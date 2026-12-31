@@ -1227,6 +1227,55 @@ def read_events(inst_dir):
         return [json.loads(x) for x in f if x.strip()]
 
 
+# ---------------------------------------------------------------- init (Startbefehl eines Assistenten)
+
+INIT_LIMIT = 3800  # unter den 4000 Zeichen, die AIBOS vom Startbefehl übernimmt (AA, Spec V0.13/01, O3)
+
+
+def cmd_init(args):
+    """F51–F54: kurzer Stand für den Kontext der Session; liest nur."""
+    project = given_project(args.project)
+    source = os.environ.get("AIBOS_SESSION_SOURCE") or "-"
+    name = os.environ.get("AIBOS_ASSISTANT") or args.assistant
+    lines, code = [], 0
+    lines.append("knowledge-workflows %s, Projekt %s, Anlass %s" % (
+        definition_version(os.path.abspath(__file__)), os.path.basename(project), source))
+    try:
+        name, title, items = available(project, name)
+    except Fail as e:
+        name, title, items, code = name, name, [], 1
+        lines.append("Fehler beim Lesen der Workflows des Assistenten: %s" % e)
+    running = [s for s in all_instances(project) if s.get("status") in ("active", "waiting")]
+    if running:
+        lines.append("Laufende Workflows:")
+        for s in running:
+            lines.append("- %s (%s): %s, %s" % (s["id"], s.get("workflow", "?"), s.get("state", "?"), s["status"]))
+    else:
+        lines.append("Kein laufender Workflow.")
+    if name:
+        if items:
+            lines.append("Workflows von %s:" % title)
+            for it in items:
+                label = ("%s %s" % (it["icon"], it["title"])) if it.get("icon") else it["title"]
+                start = " — Start: „%s“" % it["start"] if it.get("start") else ""
+                lines.append("- %s%s" % (label, start))
+        elif code == 0:
+            lines.append("Assistent %s nennt keine Workflows." % title)
+    else:
+        lines.append("Kein Assistent.")
+    if args.json:
+        out = json.dumps({"project": project, "source": source, "assistant": name, "title": title,
+                          "running": [{"id": s["id"], "workflow": s.get("workflow"), "state": s.get("state"),
+                                       "status": s["status"]} for s in running],
+                          "available": items}, ensure_ascii=False)
+    else:
+        out = "\n".join(lines)
+    if len(out) > INIT_LIMIT:
+        out = out[:INIT_LIMIT].rsplit("\n", 1)[0] + "\n…"
+    print(out)
+    return code
+
+
 def cmd_tree(args):
     project = given_project(args.project)
     state, lines = None, []
@@ -1303,12 +1352,17 @@ def main(argv=None):
     p.add_argument("--assistant")
     p.add_argument("--project")
 
+    p = sub.add_parser("init")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--assistant")
+    p.add_argument("--project")
+
     args = parser.parse_args(argv)
     if not args.cmd:
         parser.print_usage(sys.stderr)
         return 2
     try:
-        return {"start": cmd_start, "event": cmd_event, "status": cmd_status, "tree": cmd_tree}[args.cmd](args)
+        return {"start": cmd_start, "event": cmd_event, "status": cmd_status, "tree": cmd_tree, "init": cmd_init}[args.cmd](args)
     except Rejected as e:
         print("*** %s: %s" % (ENGINE, e), file=sys.stderr)
         return 1
