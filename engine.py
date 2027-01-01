@@ -1,7 +1,7 @@
 """Workflow-Engine von knowledge-workflows (Spec 01 und 02 in KRW-Workflows).
 
 Python ab 3.9, nur Standardbibliothek. Aufruf über die Hülle commands/workflow:
-    aibos --run workflow start|event|status|tree ...
+    aibos --run workflow start|event|abort|status|tree|init|modes ...
 """
 
 import argparse
@@ -1275,6 +1275,204 @@ def read_events(inst_dir):
         return [json.loads(x) for x in f if x.strip()]
 
 
+# ---------------------------------------------------------------- Arbeitsweisen (Spec 08)
+
+CHAT_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+MODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+MODE_KINDS = ("workflow", "skill", "none")
+MODE_KEYS = {"id", "title", "kind", "workflow", "skill", "default", "click", "menu", "enabled", "hint"}
+FREE_MODES = [{"id": "free", "title": "Freier Chat", "kind": "none", "default": True}]  # F64
+
+
+def chat_id(given):
+    """Spec 08, § 2: --chat, sonst AIBOS_CHAT; Teil eines Dateinamens."""
+    k = given or os.environ.get("AIBOS_CHAT")
+    if not k:
+        raise Fail("no chat; set AIBOS_CHAT or use --chat")
+    if not CHAT_RE.match(k) or set(k) == {"."}:
+        raise Fail("chat id %s is not valid" % k)
+    return k
+
+
+def modes_assistant(project, given):
+    """(Name, Titel, Ordner der ASSISTANT.md, Logo) wie bei init; ohne Assistentin (None, …)."""
+    chain = chain_dirs(project)
+    name = os.environ.get("AIBOS_ASSISTANT") or given or project_assistant(chain)
+    if not name:
+        return None, None, None, None
+    path = assistant_file(chain, name)
+    if not path:
+        raise Fail("assistant %s not found in the chain of %s" % (name, project))
+    title, _ = read_available(path)
+    adir = os.path.dirname(path)
+    logo = os.path.join(os.path.dirname(os.path.dirname(adir)), "logo", "logo.png")
+    if os.path.basename(os.path.dirname(adir)) != "assistants" or not os.path.isfile(logo):
+        logo = None
+    return name, title or name, adir, logo
+
+
+def _mode_click(raw, where, adir):
+    if not isinstance(raw, dict) or len(raw) != 1 or next(iter(raw)) not in ("chat", "command"):
+        raise Fail("modes.yaml: %s: click needs exactly one of chat, command" % where)
+    key, value = next(iter(raw.items()))
+    if not isinstance(value, str) or not value:
+        raise Fail("modes.yaml: %s: %s must be a text" % (where, key))
+    if key == "command":
+        target = os.path.realpath(os.path.join(adir, value))
+        if os.path.isabs(value) or not target.startswith(os.path.realpath(adir) + os.sep):
+            raise Fail("modes.yaml: %s: command %s is outside the assistant" % (where, value))
+        if not os.path.isfile(target):
+            raise Fail("modes.yaml: %s: command %s not found" % (where, value))
+    return {key: value}
+
+
+def load_modes(path, adir):
+    """Spec 08, § 3: modes.yaml lesen und prüfen; Fehler mit Exit 2."""
+    data = load_yaml(path)
+    if not isinstance(data, dict):
+        raise Fail("modes.yaml: top: must be a mapping")
+    for key in data:
+        if key not in ("format", "modes"):
+            raise Fail("modes.yaml: top: key %s is unknown" % key)
+    if data.get("format") != 1:
+        raise Fail("modes.yaml: top: format must be 1")
+    modes = data.get("modes")
+    if not isinstance(modes, list) or not modes:
+        raise Fail("modes.yaml: top: modes must be a non-empty list")
+    seen, defaults, result = set(), 0, []
+    for i, m in enumerate(modes, 1):
+        where = "modes[%d]" % i
+        if not isinstance(m, dict):
+            raise Fail("modes.yaml: %s: must be a mapping" % where)
+        for key in m:
+            if key not in MODE_KEYS:
+                raise Fail("modes.yaml: %s: key %s is unknown" % (where, key))
+        mid = m.get("id")
+        if not isinstance(mid, str) or not MODE_ID_RE.match(mid):
+            raise Fail("modes.yaml: %s: id %s is not valid" % (where, mid))
+        if mid in seen:
+            raise Fail("modes.yaml: %s: id %s twice" % (where, mid))
+        seen.add(mid)
+        where = "modes[%d] %s" % (i, mid)
+        if not isinstance(m.get("title"), str) or not m["title"]:
+            raise Fail("modes.yaml: %s: title must be a text" % where)
+        if m.get("kind") not in MODE_KINDS:
+            raise Fail("modes.yaml: %s: kind %s is unknown" % (where, m.get("kind")))
+        for kind in ("workflow", "skill"):
+            if m["kind"] == kind and (not isinstance(m.get(kind), str) or not m[kind]):
+                raise Fail("modes.yaml: %s: %s missing" % (where, kind))
+        for key in ("default", "enabled"):
+            if key in m and not isinstance(m[key], bool):
+                raise Fail("modes.yaml: %s: %s must be true or false" % (where, key))
+        if m.get("default"):
+            defaults += 1
+        item = {k: m[k] for k in ("id", "title", "kind", "workflow", "skill", "default", "enabled", "hint")
+                if k in m}
+        if m.get("enabled") is False:
+            if not isinstance(m.get("hint"), str) or not m["hint"]:
+                raise Fail("modes.yaml: %s: hint missing" % where)
+        if "click" in m and m.get("enabled") is not False:
+            item["click"] = _mode_click(m["click"], where, adir)
+        menu = m.get("menu") or []
+        if not isinstance(menu, list):
+            raise Fail("modes.yaml: %s: menu must be a list" % where)
+        item["menu"] = []
+        for j, entry in enumerate(menu, 1):
+            mw = "%s / menu[%d]" % (where, j)
+            if not isinstance(entry, dict):
+                raise Fail("modes.yaml: %s: must be a mapping" % mw)
+            for key in entry:
+                if key not in ("title", "click"):
+                    raise Fail("modes.yaml: %s: key %s is unknown" % (mw, key))
+            if not isinstance(entry.get("title"), str) or not entry["title"]:
+                raise Fail("modes.yaml: %s: title missing" % mw)
+            if "click" not in entry:
+                raise Fail("modes.yaml: %s: click missing" % mw)
+            item["menu"].append({"title": entry["title"], "click": _mode_click(entry["click"], mw, adir)})
+        result.append(item)
+    if defaults != 1:
+        raise Fail("modes.yaml: top: exactly one default")
+    return result
+
+
+def modes_dir(project):
+    return os.path.join(project, ".aibos", "modes")
+
+
+def default_mode(state):
+    return next(m["id"] for m in state["modes"] if m.get("default"))
+
+
+def modes_state(project, chat, given_assistant):
+    """Spec 08, § 4: Zustand des Chats laden, beim ersten Aufruf bzw. nach einer neuen modes.yaml schreiben."""
+    name, title, adir, logo = modes_assistant(project, given_assistant)
+    src = os.path.join(adir, "modes.yaml") if adir else None
+    if src and not os.path.isfile(src):
+        src = None
+    mtime = os.path.getmtime(src) if src else None
+    path = os.path.join(modes_dir(project), chat + ".json")
+    state = None
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+    source = rel(project, src) if src else None
+    if state and state.get("source") == source and state.get("source_mtime") == mtime \
+            and state.get("assistant") == name:
+        return state, (name, title, logo)
+    modes = load_modes(src, adir) if src else [dict(m, menu=[]) for m in FREE_MODES]
+    ids = [m["id"] for m in modes]
+    new = {"format": 1, "chat": chat, "assistant": name, "source": source, "source_mtime": mtime,
+           "modes": modes, "active": None, "run": None, "updated": now()}
+    keep = state.get("active") if state else None
+    new["active"] = keep if keep in ids else default_mode(new)
+    new["run"] = state.get("run") if state and keep in ids else None
+    write_modes(project, new)
+    return new, (name, title, logo)
+
+
+def write_modes(project, state):
+    d = modes_dir(project)
+    os.makedirs(d, exist_ok=True)
+    ignore = os.path.join(d, ".gitignore")
+    if not os.path.isfile(ignore):
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write("*\n")
+    write_json(os.path.join(d, state["chat"] + ".json"), state)
+
+
+def modes_view(state, who):
+    name, title, logo = who
+    out = {"chat": state["chat"],
+           "assistant": {"name": name, "title": title, "logo": logo} if name else None,
+           "active": state["active"], "run": state.get("run"), "modes": []}
+    for m in state["modes"]:
+        item = {k: m[k] for k in ("id", "title", "kind", "workflow", "skill") if k in m}
+        if m.get("default"):
+            item["default"] = True
+        item.update({"active": m["id"] == state["active"], "enabled": m.get("enabled") is not False,
+                     "locked": False, "reason": None, "menu": [{"title": e["title"]} for e in m.get("menu", [])]})
+        if m.get("enabled") is False:
+            item["hint"] = m["hint"]
+        out["modes"].append(item)
+    return out
+
+
+def cmd_modes_show(args):
+    project = given_project(args.project)
+    chat = chat_id(args.chat)
+    state, who = modes_state(project, chat, args.assistant)
+    view = modes_view(state, who)
+    if args.json:
+        print(json.dumps(view, ensure_ascii=False, indent=2))
+        return 0
+    for m in view["modes"]:
+        line = "%s %s" % ("▶" if m["active"] else "·", m["title"])
+        if not m["enabled"]:
+            line += " (aus: %s)" % m["hint"]
+        print(line)
+    return 0
+
+
 # ---------------------------------------------------------------- init (Startbefehl eines Assistenten)
 
 INIT_LIMIT = 3800  # unter den 4000 Zeichen, die AIBOS vom Startbefehl übernimmt (AA, Spec V0.13/01, O3)
@@ -1410,7 +1608,24 @@ def main(argv=None):
     p.add_argument("--assistant")
     p.add_argument("--project")
 
+    p = sub.add_parser("modes")  # Spec 08
+    msub = p.add_subparsers(dest="modes_cmd")
+    q = msub.add_parser("show")
+    q.add_argument("--chat")
+    q.add_argument("--json", action="store_true")
+    q.add_argument("--assistant")
+    q.add_argument("--project")
+
     args = parser.parse_args(argv)
+    if args.cmd == "modes":
+        if not args.modes_cmd:
+            print("usage: aibos --run workflow modes show …", file=sys.stderr)
+            return 2
+        try:
+            return {"show": cmd_modes_show}[args.modes_cmd](args)
+        except Fail as e:
+            print("*** %s: %s" % (ENGINE, e), file=sys.stderr)
+            return 2
     if not args.cmd:
         parser.print_usage(sys.stderr)
         return 2
