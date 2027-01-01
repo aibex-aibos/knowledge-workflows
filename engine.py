@@ -799,6 +799,8 @@ def cmd_start(args):
         "context": context,
         "parent": args.parent,
         "children": [],
+        "goals": [],  # Spec 02, § 17
+        "base": [],
         "created": t,
         "updated": t,
     }
@@ -858,6 +860,8 @@ def cmd_status(args):
         state["dir"] = chosen
         out["instance"] = state
         if state.get("format") == 2:
+            state.setdefault("goals", [])  # Lauf von 0.6.0: leer (Spec 02, § 8)
+            state.setdefault("base", [])
             out["definition"] = instance_definition(project, state)
         else:  # Lauf von 0.1.0 (Spec 02, § 13): Definition ungeprüft
             path = state["definition"] if os.path.isabs(state["definition"]) \
@@ -970,6 +974,66 @@ def cmd_abort(args):
         out.append("=> %s: %s --abort--> done" % (s["id"], before))
     resume_parent(project, state, t, args, out)
     print("\n".join(out))
+    return 0
+
+
+# ---------------------------------------------------------------- Ziele (Spec 02, § 17)
+
+def goals_of(state):
+    """Zielstapel eines Laufs, das oberste Ziel zuerst; fehlt er (Lauf von 0.6.0), ist er leer."""
+    return list(state.get("goals") or [])
+
+
+def base_of(state):
+    return list(state.get("base") or [])
+
+
+def cmd_goal(args):
+    op = args.goal_cmd
+    project = given_project(args.project) if op == "get" else project_dir()
+    inst_dir = choose_instance(project, args.instance)
+    state = read_state(inst_dir)
+    check_format(state)
+    goals = goals_of(state)
+    if op == "get":  # liest nur (Spec 02, § 17)
+        if args.json:
+            print(json.dumps({"id": state["id"], "state": state["state"], "status": state["status"],
+                              "goals": goals, "base": base_of(state)}, ensure_ascii=False, indent=2))
+        elif not goals:
+            print("=> %s: no goal" % state["id"])
+        else:
+            for n, g in enumerate(goals, 1):
+                print("%d. %s%s" % (n, g["text"], " [%s]" % g["kind"] if g.get("kind") else ""))
+        return 0
+    if state["status"] == "done":
+        raise Fail("instance %s is done" % state["id"])
+    if op in ("pop", "replace") and not goals:
+        raise Fail("%s: no goal" % state["id"])
+    t = now()
+    data = None
+    if op in ("push", "replace"):
+        text = (args.text or "").strip()
+        if not text:
+            raise Fail("goal text is empty")
+        goal = {"text": text, "kind": args.kind, "ref": args.ref, "t": t}
+        if op == "push":
+            goals.insert(0, goal)
+        else:
+            goals[0] = goal
+        data = {"text": text, "kind": args.kind, "ref": args.ref}
+        line = "=> %s: goal %d: %s" % (state["id"], len(goals), text)
+    elif op == "pop":
+        data = {"text": goals.pop(0)["text"]}
+        line = "=> %s: goals %d" % (state["id"], len(goals))
+    else:  # reset
+        goals = []
+        line = "=> %s: goals 0" % state["id"]
+    append_event(inst_dir, {"t": t, "event": "goal-" + op, "from": state["state"], "to": state["state"],
+                            "move": "goal", "data": data, "actor": args.actor, "session": args.session})
+    state["goals"], state["updated"] = goals, t
+    state.setdefault("base", [])
+    write_json(os.path.join(inst_dir, "state.json"), state)
+    print(line)
     return 0
 
 
@@ -1780,7 +1844,36 @@ def main(argv=None):
     which.add_argument("--active", action="store_true")
     which.add_argument("--done", action="store_true")
 
+    p = sub.add_parser("goal")  # Spec 02, § 17
+    gsub = p.add_subparsers(dest="goal_cmd")
+    for name in ("push", "replace"):
+        q = gsub.add_parser(name)
+        q.add_argument("text")
+        q.add_argument("--kind")
+        q.add_argument("--ref")
+        q.add_argument("--instance")
+        common(q)
+        q.set_defaults(project=None)
+    for name in ("pop", "reset"):
+        q = gsub.add_parser(name)
+        q.add_argument("--instance")
+        common(q)
+        q.set_defaults(project=None)
+    q = gsub.add_parser("get")
+    q.add_argument("--instance")
+    q.add_argument("--json", action="store_true")
+    q.add_argument("--project")
+
     args = parser.parse_args(argv)
+    if args.cmd == "goal":
+        if not args.goal_cmd:
+            print("usage: aibos --run workflow goal push|replace|pop|reset|get …", file=sys.stderr)
+            return 2
+        try:
+            return cmd_goal(args)
+        except Fail as e:
+            print("*** %s: %s" % (ENGINE, e), file=sys.stderr)
+            return 2
     if args.cmd == "modes":
         if not args.modes_cmd:
             print("usage: aibos --run workflow modes show …", file=sys.stderr)
