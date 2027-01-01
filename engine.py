@@ -9,6 +9,7 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
 
 ENGINE = "workflow"
@@ -1538,6 +1539,74 @@ def cmd_modes_set(args):
     return 0
 
 
+COMMAND_TIMEOUT = 60      # F66
+COMMAND_OUTPUT = 20000
+
+
+def run_mode_command(project, chat, mode_id, adir, rel_path):
+    """Spec 08, § 6: Skript aus dem Ordner der Assistentin, ohne Shell, mit festen Argumenten."""
+    target = os.path.realpath(os.path.join(adir, rel_path))
+    if os.path.isabs(rel_path) or not target.startswith(os.path.realpath(adir) + os.sep) or not os.path.isfile(target):
+        raise Fail("command %s is outside the assistant or missing" % rel_path)
+    argv = [target] if os.access(target, os.X_OK) else ["bash", target]
+    argv += ["--project", project, "--chat", chat, "--mode", mode_id]
+    try:
+        r = subprocess.run(argv, cwd=project, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           timeout=COMMAND_TIMEOUT, env=dict(os.environ, AIBOS_CHAT=chat))
+    except subprocess.TimeoutExpired:
+        raise Rejected("command of %s timed out after %d s" % (mode_id, COMMAND_TIMEOUT))
+    output = (r.stdout or "") + (r.stderr or "")
+    if len(output) > COMMAND_OUTPUT:
+        output = output[:COMMAND_OUTPUT] + "…"
+    return r.returncode, output
+
+
+def running_other(project, chat, workflow):
+    """F63: ein Lauf eines anderen Workflows, der im Chat noch läuft."""
+    for s in all_instances(project):
+        if s.get("chat") == chat and s.get("status") in ("active", "waiting") and s.get("workflow") != workflow:
+            return {"id": s["id"], "workflow": s.get("workflow")}
+    return None
+
+
+def cmd_modes_click(args):
+    project = given_project(args.project)
+    chat = chat_id(args.chat)
+    state, _ = modes_state(project, chat, args.assistant)
+    state = modes_reconcile(project, state)
+    mode = next((m for m in state["modes"] if m["id"] == args.id), None)
+    if not mode:
+        raise Fail("mode %s is unknown" % args.id)
+    if mode.get("enabled") is False:
+        raise Rejected("mode %s is not enabled: %s" % (mode["id"], mode["hint"]))
+    if args.menu is not None:
+        menu = mode.get("menu") or []
+        if not 1 <= args.menu <= len(menu):
+            raise Fail("menu %d of %s is unknown" % (args.menu, mode["id"]))
+        click = menu[args.menu - 1]["click"]
+    else:
+        click = mode.get("click")
+    if not click:  # F78: ohne Callback wird die Arbeitsweise aktiv, wie mit modes set --active
+        state.update(active=mode["id"], run=None, updated=now())
+        write_modes(project, state)
+        result, text = {"active": mode["id"]}, "=> %s: active %s" % (chat, mode["id"])
+    elif "chat" in click:
+        result, text = {"chat": click["chat"]}, click["chat"]
+        if mode["kind"] == "workflow" and args.menu is None:
+            other = running_other(project, chat, mode.get("workflow"))
+            if other:
+                result["running"] = other
+    else:
+        adir = modes_assistant(project, args.assistant)[2]
+        code, output = run_mode_command(project, chat, mode["id"], adir, click["command"])
+        result, text = {"command": {"exit": code, "output": output}}, output
+        if code == 0 and args.menu is None:  # F65
+            state.update(active=mode["id"], run=None, updated=now())
+            write_modes(project, state)
+    print(json.dumps(result, ensure_ascii=False) if args.json else text.rstrip("\n"))
+    return 0
+
+
 def cmd_modes_show(args):
     project = given_project(args.project)
     chat = chat_id(args.chat)
@@ -1697,6 +1766,13 @@ def main(argv=None):
     q.add_argument("--json", action="store_true")
     q.add_argument("--assistant")
     q.add_argument("--project")
+    q = msub.add_parser("click")
+    q.add_argument("id")
+    q.add_argument("--menu", type=int)
+    q.add_argument("--chat")
+    q.add_argument("--json", action="store_true")
+    q.add_argument("--assistant")
+    q.add_argument("--project")
     q = msub.add_parser("set")
     q.add_argument("id")
     q.add_argument("--chat")
@@ -1710,7 +1786,7 @@ def main(argv=None):
             print("usage: aibos --run workflow modes show …", file=sys.stderr)
             return 2
         try:
-            return {"show": cmd_modes_show, "set": cmd_modes_set}[args.modes_cmd](args)
+            return {"show": cmd_modes_show, "click": cmd_modes_click, "set": cmd_modes_set}[args.modes_cmd](args)
         except Rejected as e:
             print("*** %s: %s" % (ENGINE, e), file=sys.stderr)
             return 1
