@@ -769,6 +769,7 @@ def cmd_start(args):
     if defn["workflow"] != args.workflow:
         raise Fail("definition is for %s, not %s" % (defn["workflow"], args.workflow))
     data = parse_json_arg(args.input, "--input")
+    base = parse_base(args.base) if args.base is not None else []  # Spec 02, § 17
     parent = None
     if args.parent:
         pdir = inst_dir_of(project, args.parent)
@@ -800,7 +801,7 @@ def cmd_start(args):
         "parent": args.parent,
         "children": [],
         "goals": [],  # Spec 02, § 17
-        "base": [],
+        "base": base,
         "created": t,
         "updated": t,
     }
@@ -986,6 +987,75 @@ def goals_of(state):
 
 def base_of(state):
     return list(state.get("base") or [])
+
+
+COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
+def norm_repo(path):
+    """Repo der Basis: relativ zum Projekt der Session, ohne .. und nicht absolut (Spec 02, § 17)."""
+    if not isinstance(path, str) or not path.strip() or os.path.isabs(path) or path.startswith("~") \
+            or ".." in path.replace("\\", "/").split("/"):
+        raise Fail("repo %s is not valid" % path)
+    return os.path.normpath(path)
+
+
+def parse_base(value, option="--base"):
+    """--base als JSON-Liste [{repo, commit}, …]; Tags sind danach leer."""
+    try:
+        data = json.loads(value)
+    except ValueError:
+        raise Fail("%s is not valid JSON" % option)
+    if not isinstance(data, list):
+        raise Fail("%s must be a JSON list of {repo, commit}" % option)
+    result, seen = [], set()
+    for entry in data:
+        if not isinstance(entry, dict):
+            raise Fail("%s must be a JSON list of {repo, commit}" % option)
+        repo = norm_repo(entry.get("repo"))
+        commit = entry.get("commit")
+        if not isinstance(commit, str) or not COMMIT_RE.match(commit):
+            raise Fail("commit %s is not valid" % commit)
+        if repo in seen:
+            raise Fail("repo %s appears twice in %s" % (repo, option))
+        seen.add(repo)
+        result.append({"repo": repo, "commit": commit, "tags": []})
+    return result
+
+
+def cmd_base(args):
+    project = project_dir()
+    inst_dir = choose_instance(project, args.instance)
+    state = read_state(inst_dir)
+    check_format(state)
+    if state["status"] == "done":
+        raise Fail("instance %s is done" % state["id"])
+    base = base_of(state)
+    if args.base_cmd == "tag":
+        repo = norm_repo(args.repo)
+        entry = next((e for e in base if e["repo"] == repo), None)
+        if entry is None:
+            raise Fail("%s: repo %s is not in the base" % (state["id"], repo))
+        tag = (args.tag or "").strip()
+        if not tag:
+            raise Fail("tag is empty")
+        if tag not in entry["tags"]:
+            entry["tags"].append(tag)
+        data = {"repo": repo, "tag": tag}
+        lines = ["=> %s: tag %s in %s" % (state["id"], tag, repo)]
+    else:  # advance: die neue Liste ersetzt die alte ganz, die Tags sind leer
+        base = parse_base(args.base)
+        data = {"base": [{"repo": e["repo"], "commit": e["commit"]} for e in base]}
+        lines = ["=> %s: base %s at %s" % (state["id"], e["repo"], e["commit"]) for e in base] \
+            or ["=> %s: base empty" % state["id"]]
+    t = now()
+    append_event(inst_dir, {"t": t, "event": "base-" + args.base_cmd, "from": state["state"], "to": state["state"],
+                            "move": "base", "data": data, "actor": args.actor, "session": args.session})
+    state["base"], state["updated"] = base, t
+    state.setdefault("goals", [])
+    write_json(os.path.join(inst_dir, "state.json"), state)
+    print("\n".join(lines))
+    return 0
 
 
 def cmd_goal(args):
@@ -1793,6 +1863,7 @@ def main(argv=None):
     p = sub.add_parser("start")
     p.add_argument("workflow")
     p.add_argument("--input")
+    p.add_argument("--base")
     p.add_argument("--parent")
     p.add_argument("--definition")
     common(p)
@@ -1864,7 +1935,28 @@ def main(argv=None):
     q.add_argument("--json", action="store_true")
     q.add_argument("--project")
 
+    p = sub.add_parser("base")  # Spec 02, § 17
+    bsub = p.add_subparsers(dest="base_cmd")
+    q = bsub.add_parser("tag")
+    q.add_argument("tag")
+    q.add_argument("--repo", required=True)
+    q.add_argument("--instance")
+    common(q)
+    q = bsub.add_parser("advance")
+    q.add_argument("--base", required=True)
+    q.add_argument("--instance")
+    common(q)
+
     args = parser.parse_args(argv)
+    if args.cmd == "base":
+        if not args.base_cmd:
+            print("usage: aibos --run workflow base tag|advance …", file=sys.stderr)
+            return 2
+        try:
+            return cmd_base(args)
+        except Fail as e:
+            print("*** %s: %s" % (ENGINE, e), file=sys.stderr)
+            return 2
     if args.cmd == "goal":
         if not args.goal_cmd:
             print("usage: aibos --run workflow goal push|replace|pop|reset|get …", file=sys.stderr)
