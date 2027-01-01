@@ -13,6 +13,7 @@ Das Paket `knowledge-workflows` führt Workflows aus: Eine Definition `workflow.
 | Lauf abbrechen | `<aibos> --run workflow abort --instance <kennung> [--reason <text>]` zeigt nur die Vorschau; nach Ja derselbe Aufruf mit `--confirm` |
 | Stand lesen | `<aibos> --run workflow status [--instance <kennung>] [--json]` |
 | Baum mit Stand und Verlauf | `<aibos> --run workflow tree [--instance <kennung>] [--json]` |
+| Arbeitsweise ohne Workflow beginnen bzw. beenden | `<aibos> --run workflow modes set <id> --active` bzw. `--done` |
 | Stand für den Session-Start (Startbefehl eines Assistenten) | `start: aibos --run workflow init` im Frontmatter der `ASSISTANT.md`; AIBOS ab 0.13 führt ihn aus und stellt die Ausgabe als Block `AIBOS-ASSISTANT-START` in den Kontext |
 
 - `<workflow>` ist der Name des Workflow-Pakets, z. B. `workflow-rapid-prototyping`. Gibt es das Paket nicht, aber eine Definitionsdatei, nimmst du `--definition` mit dem vollen Pfad. Beispiele liegen im Ordner `examples/` dieses Pakets (`@/@!Package/knowledge-workflows/examples/` in der Kette).
@@ -26,6 +27,16 @@ Das Paket `knowledge-workflows` führt Workflows aus: Eine Definition `workflow.
 - **Events:** Tritt etwas ein, das einem Event der Definition entspricht, meldest du es mit `event`, sobald es eintritt, und nicht gesammelt später. Der Stand ist ein Pfad wie `Iteration[2] / Kandidat[1] / Test`. Weißt du nicht, welche Events dort erlaubt sind, liest du zuerst `status --json` (`instance.path` und `definition`) oder `tree`.
 - **Stand:** Fragt der User nach dem Stand eines Workflows, antwortest du aus `status`; will er den Ablauf sehen, zeigst du `tree`.
 - **Abbrechen:** Will der User einen Lauf beenden, der nicht weiterkommt (etwa weil die Definition an seinem Knoten kein passendes Event kennt), zeigst du zuerst die Ausgabe von `abort` ohne `--confirm` (die Vorschau) und fragst; erst nach seinem Ja rufst du `abort … --confirm` auf, mit `--actor user` und dem Grund in `--reason`. `--plan` und `--yes` nimmt AIBOS weg, bevor die Engine sie sieht; bei `abort` gibt es sie nicht. Von selbst brichst du keinen Lauf ab, und `state.json` änderst du nie von Hand. Der Lauf steht danach auf `done`, mit `aborted: true` in `state.json`; die Laufdateien committest du wie bei einem Abschluss.
+
+## Arbeitsweisen
+
+Bringt deine Assistentin eine Datei `modes.yaml` mit, führt die Engine je Chat genau eine **aktive Arbeitsweise** (freier Chat, Rapid Prototyping, Aufräumen …); das AIBOS-Studio zeigt sie als Knöpfe. Den Chat kennt die Engine aus `AIBOS_CHAT`, die das Studio setzt.
+
+- **Mit Workflow** (`kind: workflow`): Du tust nichts zusätzlich. `start` macht die Arbeitsweise aktiv, das Ende oder `abort` des Laufs beendet sie.
+- **Ohne Workflow** (`kind: skill`, `none`, etwa „Aufräumen“ mit `/cleanup`): Beginnst du sie, meldest du `modes set <id> --active`; ist sie fertig, `modes set <id> --done`. Die `id` steht in `modes show`.
+- `modes click` ruft nur das Studio auf, nie du; ein Klick kommt bei dir als Text im Chat an, wie eine Eingabe des Users.
+- `.aibos/modes/` committest du nie; die Engine legt dort selbst eine `.gitignore` an.
+- Ohne `AIBOS_CHAT` (etwa im Terminal) entfällt das Melden; `modes set` endet dann mit Exit 2, was du in einem Satz sagst.
 
 ## Ablehnung
 

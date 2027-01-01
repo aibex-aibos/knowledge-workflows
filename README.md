@@ -19,7 +19,7 @@ Läufe der Beta 0.1.0 (flache Zustandsmaschine) lassen sich ab 0.2.0 nur lesen; 
 | Teil | Zweck |
 |---|---|
 | `commands/workflow` | Befehl für `aibos --run workflow`; Bash-Hülle um `engine.py` |
-| `engine.py` | die Engine |
+| `engine.py` | die Engine, auch für die Arbeitsweisen je Chat |
 | `knowledge/@Rule/Workflows/Workflow-Engine.md` | Regel für Assistenten: wann und wie sie die Engine aufrufen |
 | `examples/rapid-prototyping.yaml`, `examples/exploration.yaml` | Beispiele für Definitionen und Vorlage für Workflow-Pakete |
 
@@ -31,6 +31,9 @@ Läufe der Beta 0.1.0 (flache Zustandsmaschine) lassen sich ab 0.2.0 nur lesen; 
 ~/.aibos/bin/aibos --run workflow abort --instance <kennung> [--reason <text>] [--confirm] [--actor user|assistant] [--session <id>]
 ~/.aibos/bin/aibos --run workflow status [--instance <kennung>] [--json]
 ~/.aibos/bin/aibos --run workflow tree [--instance <kennung>] [--json] [--definition <pfad> | --workflow <name>]
+~/.aibos/bin/aibos --run workflow modes show [--chat <kennung>] [--json] [--project <pfad>]
+~/.aibos/bin/aibos --run workflow modes click <id> [--menu <n>] [--chat <kennung>] [--json] [--project <pfad>]
+~/.aibos/bin/aibos --run workflow modes set <id> --active|--done [--chat <kennung>]
 ```
 
 Exit 0 heißt ausgeführt, 1 Event abgelehnt, 2 Aufruf falsch. Ohne `--definition` sucht `start` die Datei `@/@!Package/<workflow>/workflow.yaml` vom Projekt aufwärts. `abort` beendet einen aktiven oder wartenden Lauf samt seinen Kindern als abgebrochen: Ohne `--confirm` zeigt es nur, was geschähe; mit `--confirm` führt es das aus und protokolliert es.
@@ -38,6 +41,10 @@ Exit 0 heißt ausgeführt, 1 Event abgelehnt, 2 Aufruf falsch. Ohne `--definitio
 ## Dateien im Projekt
 
 Je Instanz `<projekt>/.aibos/workflow/<kennung>/` mit `state.json` (Pfad als Stand, Kontext, Status `active`, `waiting` oder `done`) und `events.jsonl` (jedes Event, auch abgelehnte). Die Dateien gehören ins Repo des Projekts. `status --json` liefert den Stand mit der Definition, `tree --json` den Baum mit Verlauf.
+
+## Arbeitsweisen
+
+Bringt eine Assistentin `assistants/<name>/modes.yaml` mit (`format: 1`, je Arbeitsweise `id`, `title`, `kind` = `workflow` | `skill` | `none`, `default`, `click` mit `chat` oder `command`, `menu`, `enabled: false` mit `hint`), führt die Engine je Chat genau eine aktive Arbeitsweise in `<projekt>/.aibos/modes/<chat>.json`; dieser Ordner wird nicht committet (die Engine legt dort eine `.gitignore` mit `*` an). Die Kennung des Chats kommt aus `--chat` oder der Umgebungsvariable `AIBOS_CHAT`, die das AIBOS-Studio setzt. `start` in einem Chat macht die passende Arbeitsweise aktiv, das Ende oder `abort` des Laufs führt zur Vorgabe zurück. `modes click` führt den Callback aus: `chat` gibt den Text zurück, `command` ruft ein Skript aus dem Ordner der Assistentin ohne Shell mit `--project`, `--chat`, `--mode` auf (höchstens 60 s). Ohne `modes.yaml` gibt es nur den freien Chat.
 
 ## Definitionen
 
