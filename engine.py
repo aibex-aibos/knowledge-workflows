@@ -912,6 +912,54 @@ def cmd_event(args):
     return 0
 
 
+def abort_order(project, state):
+    """Die Instanz und ihre nicht beendeten Kinder, die Kinder zuerst (Spec 02, § 4, abort)."""
+    result = []
+    for c in state.get("children", []):
+        cdir = inst_dir_of(project, c)
+        if os.path.isfile(os.path.join(cdir, "state.json")):
+            child = read_state(cdir)
+            if child.get("status") in ("active", "waiting"):
+                result.extend(abort_order(project, child))
+    result.append(state)
+    return result
+
+
+def cmd_abort(args):
+    project = project_dir()
+    inst_dir = inst_dir_of(project, args.instance)
+    if not os.path.isfile(os.path.join(inst_dir, "state.json")):
+        raise Fail("no instance %s" % args.instance)
+    state = read_state(inst_dir)
+    check_format(state)
+    if state["status"] not in ("active", "waiting"):
+        raise Fail("instance %s is %s; only active or waiting runs can be aborted" % (state["id"], state["status"]))
+    order = abort_order(project, state)
+    reason = args.reason or None
+    if args.plan:
+        for s in order:
+            print("=> plan: abort %s at %s (%s)" % (s["id"], s["state"], s["status"]))
+        if state.get("parent"):
+            print("=> plan: parent %s gets its child back as done" % state["parent"])
+        print("=> nothing changed; run again with --yes")
+        return 0
+    t = now()
+    out = []
+    for s in order:
+        sdir = inst_dir_of(project, s["id"])
+        before = s["state"]
+        append_event(sdir, {"t": t, "event": "abort", "from": before, "to": "done", "move": "abort",
+                            "data": {"reason": reason}, "actor": args.actor, "session": args.session})
+        s.pop("call", None)
+        s["path"], s["state"], s["status"] = [], "done", "done"
+        s["aborted"], s["reason"], s["updated"] = True, reason, t
+        write_json(os.path.join(sdir, "state.json"), s)
+        out.append("=> %s: %s --abort--> done" % (s["id"], before))
+    resume_parent(project, state, t, args, out)
+    print("\n".join(out))
+    return 0
+
+
 # ---------------------------------------------------------------- tree (Spec 02, § 9)
 
 LOOP_MARK = "🟢 loop: "
@@ -1340,6 +1388,13 @@ def main(argv=None):
     p.add_argument("--data")
     p.add_argument("--instance")
     common(p)
+    p = sub.add_parser("abort")
+    p.add_argument("--instance", required=True)
+    p.add_argument("--reason")
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--plan", action="store_true")
+    mode.add_argument("--yes", action="store_true")
+    common(p)
     p = sub.add_parser("status")
     p.add_argument("--instance")
     p.add_argument("--json", action="store_true")
@@ -1362,7 +1417,8 @@ def main(argv=None):
         parser.print_usage(sys.stderr)
         return 2
     try:
-        return {"start": cmd_start, "event": cmd_event, "status": cmd_status, "tree": cmd_tree, "init": cmd_init}[args.cmd](args)
+        return {"start": cmd_start, "event": cmd_event, "abort": cmd_abort, "status": cmd_status,
+                "tree": cmd_tree, "init": cmd_init}[args.cmd](args)
     except Rejected as e:
         print("*** %s: %s" % (ENGINE, e), file=sys.stderr)
         return 1

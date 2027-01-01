@@ -10,6 +10,7 @@ Das Paket `knowledge-workflows` führt Workflows aus: Eine Definition `workflow.
 |---|---|
 | Workflow beginnen | `<aibos> --run workflow start <workflow> [--definition <pfad>] [--input <json>] [--parent <kennung>] --actor <wer>` |
 | Ereignis melden | `<aibos> --run workflow event <name> [--data <json>] [--instance <kennung>] --actor <wer>` |
+| Lauf abbrechen | `<aibos> --run workflow abort --instance <kennung> [--reason <text>] --plan`, nach Ja mit `--yes` statt `--plan` |
 | Stand lesen | `<aibos> --run workflow status [--instance <kennung>] [--json]` |
 | Baum mit Stand und Verlauf | `<aibos> --run workflow tree [--instance <kennung>] [--json]` |
 | Stand für den Session-Start (Startbefehl eines Assistenten) | `start: aibos --run workflow init` im Frontmatter der `ASSISTANT.md`; AIBOS ab 0.13 führt ihn aus und stellt die Ausgabe als Block `AIBOS-ASSISTANT-START` in den Kontext |
@@ -24,6 +25,7 @@ Das Paket `knowledge-workflows` führt Workflows aus: Eine Definition `workflow.
 - **Start:** Startet der User einen Workflow („Rapid Prototyping“, „Exploration“ …), rufst du `start` auf, bevor du im Workflow arbeitest. Meldet die Engine `waits; start the next run with: …`, rufst du diesen Befehl auf, mit `<aibos>` statt `aibos` am Anfang.
 - **Events:** Tritt etwas ein, das einem Event der Definition entspricht, meldest du es mit `event`, sobald es eintritt, und nicht gesammelt später. Der Stand ist ein Pfad wie `Iteration[2] / Kandidat[1] / Test`. Weißt du nicht, welche Events dort erlaubt sind, liest du zuerst `status --json` (`instance.path` und `definition`) oder `tree`.
 - **Stand:** Fragt der User nach dem Stand eines Workflows, antwortest du aus `status`; will er den Ablauf sehen, zeigst du `tree`.
+- **Abbrechen:** Will der User einen Lauf beenden, der nicht weiterkommt (etwa weil die Definition an seinem Knoten kein passendes Event kennt), zeigst du zuerst die Ausgabe von `abort … --plan` und fragst; erst nach seinem Ja rufst du `abort … --yes` auf, mit `--actor user` und dem Grund in `--reason`. Von selbst brichst du keinen Lauf ab, und `state.json` änderst du nie von Hand. Der Lauf steht danach auf `done`, mit `aborted: true` in `state.json`; die Laufdateien committest du wie bei einem Abschluss.
 
 ## Ablehnung
 
