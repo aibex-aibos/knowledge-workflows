@@ -14,6 +14,8 @@ Das Paket `knowledge-workflows` führt Workflows aus: Eine Definition `workflow.
 | Stand lesen | `<aibos> --run workflow status [--instance <kennung>] [--json]` |
 | Baum mit Stand und Verlauf | `<aibos> --run workflow tree [--instance <kennung>] [--json]` |
 | Arbeitsweise ohne Workflow beginnen bzw. beenden | `<aibos> --run workflow modes set <id> --active` bzw. `--done` |
+| Ziel setzen, ersetzen, abschließen, leeren, lesen | `<aibos> --run workflow goal push "<text>" [--kind <art>] [--ref <verweis>]`, `goal replace "<text>"`, `goal pop`, `goal reset`, `goal get [--json]` |
+| Basis: am Start, Kandidaten-Tag, nach der Freigabe | `start … --base '[{"repo": "<pfad>", "commit": "<kennung>"}, …]'`, `<aibos> --run workflow base tag <tag> --repo <pfad>`, `base advance --base '<json>'` |
 | Stand für den Session-Start (Startbefehl eines Assistenten) | `start: aibos --run workflow init` im Frontmatter der `ASSISTANT.md`; AIBOS ab 0.13 führt ihn aus und stellt die Ausgabe als Block `AIBOS-ASSISTANT-START` in den Kontext |
 
 - `<workflow>` ist der Name des Workflow-Pakets, z. B. `workflow-rapid-prototyping`. Gibt es das Paket nicht, aber eine Definitionsdatei, nimmst du `--definition` mit dem vollen Pfad. Beispiele liegen im Ordner `examples/` dieses Pakets (`@/@!Package/knowledge-workflows/examples/` in der Kette).
@@ -37,6 +39,16 @@ Bringt deine Assistentin eine Datei `modes.yaml` mit, führt die Engine je Chat 
 - `modes click` ruft nur das Studio auf, nie du; ein Klick kommt bei dir als Text im Chat an, wie eine Eingabe des Users.
 - `.aibos/modes/` committest du nie; die Engine legt dort selbst eine `.gitignore` an.
 - Ohne `AIBOS_CHAT` (etwa im Terminal) entfällt das Melden; `modes set` endet dann mit Exit 2, was du in einem Satz sagst.
+
+## Ziele und Basis
+
+Ein Lauf kann einen **Zielstapel** (woran gerade gearbeitet wird) und eine **Basis** (je Repo der Commit, auf den ein Abbruch zurückrollt) führen. Beides sind Daten des Laufs, kein Schritt der Definition: Sie ändern weder Pfad noch erlaubte Events. Du nutzt sie nur, wenn die Regel deines Workflow-Pakets es sagt; sonst bleiben sie leer.
+
+- **Ziel setzen:** Steht das Ziel einer Iteration fest (Feature, Ticket, Punkt der Agenda), meldest du `goal push "<text>"`, mit `--kind` (etwa `feature`, `ticket`, `agenda`) und bei einem Ticket `--ref` mit dem Pfad der Kopie. Ändert sich das Ziel nach einem Befund, `goal replace "<text>"`; ist es freigegeben, `goal pop`; bei *Stop* oder Abbruch `goal reset`. Das oberste Ziel steht zuerst; `goal get` zeigt den Stapel, das Studio liest ihn mit `goal get --json`.
+- **Basis am Start:** Vor `start` prüfst du mit `git -C <repo> status` jedes Repo des Projekts: das Projekt selbst (`.`) und jedes Git-Repo unter `@Package/` und `@App/`. Ist eines nicht sauber, committest du es zuerst („Start <workflow>“). Dann gibst du die Commits mit `start … --base '[{"repo": ".", "commit": "<kennung>"}, …]'` mit; die Kennungen kopierst du aus `git -C <repo> rev-parse --short HEAD`.
+- **Kandidaten-Tag:** Setzt du in einem Repo der Basis einen Tag für einen Kandidaten, meldest du ihn gleich danach mit `base tag <tag> --repo <pfad>`.
+- **Freigabe:** Mit dem Commit der Freigabe rückst du die Basis jedes Repos auf seinen jetzigen Commit vor: `base advance --base '<json>'` mit allen Repos; die Tags sind danach leer.
+- **Abbruch mit Basis:** Die Vorschau von `abort` nennt je Repo `=> plan: base <repo> at <commit>` und die Tags seit der Basis. Zeig sie dem User und frag, ob du zurückrollen sollst. Nur nach seinem Ja rollst du **selbst** zurück, je Repo, das von der Basis abweicht: `git -C <repo> reset --hard <commit>` und `git -C <repo> tag -d <tag>` für jeden genannten Tag; unversionierte neue Dateien nennst du und löschst sie nur nach einem eigenen Ja. Was schon gepusht ist, rollst du nie zurück. Die Engine ändert kein Repo; nach `abort --confirm` bleibt die Basis im Lauf stehen.
 
 ## Ablehnung
 

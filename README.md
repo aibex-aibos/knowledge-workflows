@@ -26,7 +26,7 @@ Läufe der Beta 0.1.0 (flache Zustandsmaschine) lassen sich ab 0.2.0 nur lesen; 
 ## Aufruf
 
 ```bash
-~/.aibos/bin/aibos --run workflow start <workflow> [--definition <pfad>] [--input <json>] [--parent <kennung>] [--actor user|assistant] [--session <id>]
+~/.aibos/bin/aibos --run workflow start <workflow> [--definition <pfad>] [--input <json>] [--base <json>] [--parent <kennung>] [--actor user|assistant] [--session <id>]
 ~/.aibos/bin/aibos --run workflow event <name> [--data <json>] [--instance <kennung>] [--actor user|assistant] [--session <id>]
 ~/.aibos/bin/aibos --run workflow abort --instance <kennung> [--reason <text>] [--confirm] [--actor user|assistant] [--session <id>]
 ~/.aibos/bin/aibos --run workflow status [--instance <kennung>] [--json]
@@ -34,9 +34,18 @@ Läufe der Beta 0.1.0 (flache Zustandsmaschine) lassen sich ab 0.2.0 nur lesen; 
 ~/.aibos/bin/aibos --run workflow modes show [--chat <kennung>] [--json] [--project <pfad>]
 ~/.aibos/bin/aibos --run workflow modes click <id> [--menu <n>] [--chat <kennung>] [--json] [--project <pfad>]
 ~/.aibos/bin/aibos --run workflow modes set <id> --active|--done [--chat <kennung>]
+~/.aibos/bin/aibos --run workflow goal push|replace "<text>" [--kind <art>] [--ref <verweis>] [--instance <kennung>]
+~/.aibos/bin/aibos --run workflow goal pop|reset [--instance <kennung>]
+~/.aibos/bin/aibos --run workflow goal get [--instance <kennung>] [--json] [--project <pfad>]
+~/.aibos/bin/aibos --run workflow base tag <tag> --repo <pfad> [--instance <kennung>]
+~/.aibos/bin/aibos --run workflow base advance --base <json> [--instance <kennung>]
 ```
 
-Exit 0 heißt ausgeführt, 1 Event abgelehnt, 2 Aufruf falsch. Ohne `--definition` sucht `start` die Datei `@/@!Package/<workflow>/workflow.yaml` vom Projekt aufwärts. `abort` beendet einen aktiven oder wartenden Lauf samt seinen Kindern als abgebrochen: Ohne `--confirm` zeigt es nur, was geschähe; mit `--confirm` führt es das aus und protokolliert es.
+Exit 0 heißt ausgeführt, 1 Event abgelehnt, 2 Aufruf falsch. Ohne `--definition` sucht `start` die Datei `@/@!Package/<workflow>/workflow.yaml` vom Projekt aufwärts. `abort` beendet einen aktiven oder wartenden Lauf samt seinen Kindern als abgebrochen: Ohne `--confirm` zeigt es nur, was geschähe, bei einem Lauf mit Basis auch die Commits und Kandidaten-Tags je Repo; mit `--confirm` führt es das aus und protokolliert es.
+
+## Ziele und Basis
+
+Ein Lauf kann einen Zielstapel führen (`goal push`, `replace`, `pop`, `reset`; das oberste Ziel zuerst) und eine Basis: je Repo des Projekts den Commit, auf den ein Abbruch zurückrollt, mit den Kandidaten-Tags seit diesem Commit (`start --base` als JSON-Liste `[{"repo": "<pfad>", "commit": "<kennung>"}, …]`, `base tag`, `base advance`). Beides ändert weder Pfad noch erlaubte Events. `goal get --json` liefert Ziele und Basis für Clients wie AIBOS-Studio, `tree` zeigt das oberste Ziel in der Kopfzeile. Die Engine ändert kein Repo; zurückrollen tut der Assistent nach Rückfrage, nach der Regel im Wissen. Läufe aus 0.6.0 haben keine Ziele und keine Basis und laufen unverändert weiter.
 
 ## Dateien im Projekt
 
