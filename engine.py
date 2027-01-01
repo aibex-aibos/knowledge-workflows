@@ -736,6 +736,8 @@ def resume_parent(project, child, t, args, out):
             append_event(pdir, line)
         parent["updated"] = t
         write_json(os.path.join(pdir, "state.json"), parent)
+        if parent["status"] == "done":
+            modes_on_done(project, parent)
         out.append("=> %s: active again at %s (child %s done)" % (parent["id"], parent["state"], child["id"]))
         child = parent
 
@@ -777,6 +779,7 @@ def cmd_start(args):
             raise Fail("parent %s is %s" % (args.parent, parent["status"]))
     context = dict(defn.get("context") or {})
     context.update(data or {})
+    chat = chat_id(None) if os.environ.get("AIBOS_CHAT") else None  # Spec 08, § 5
     t = now()
     run = Run(defn, context, t, args)
     r = run.run_from(defn["do"], 0, [])
@@ -798,6 +801,8 @@ def cmd_start(args):
         "created": t,
         "updated": t,
     }
+    if chat:
+        state["chat"] = chat
     out = []
     settle(project, state, r, run, out)
     first = {"t": t, "event": "start", "from": None, "to": state["state"], "move": None,
@@ -818,7 +823,12 @@ def cmd_start(args):
         write_json(os.path.join(pdir, "state.json"), parent)
         out.insert(1, "=> %s waits for %s" % (parent["id"], inst))
     write_json(os.path.join(inst_dir, "state.json"), state)
+    if chat:
+        line = modes_on_start(project, chat, inst, defn["workflow"])
+        if line:
+            out.append(line)
     if state["status"] == "done":
+        modes_on_done(project, state)
         resume_parent(project, state, t, args, out)
     print("\n".join(out))
     return 0
@@ -907,6 +917,7 @@ def cmd_event(args):
     write_json(os.path.join(inst_dir, "state.json"), state)
     out.insert(0, "=> %s: %s --%s--> %s" % (state["id"], current, args.name, state["state"]))
     if state["status"] == "done":
+        modes_on_done(project, state)
         resume_parent(project, state, t, args, out)
     print("\n".join(out))
     return 0
@@ -954,6 +965,7 @@ def cmd_abort(args):
         s["path"], s["state"], s["status"] = [], "done", "done"
         s["aborted"], s["reason"], s["updated"] = True, reason, t
         write_json(os.path.join(sdir, "state.json"), s)
+        modes_on_done(project, s)
         out.append("=> %s: %s --abort--> done" % (s["id"], before))
     resume_parent(project, state, t, args, out)
     print("\n".join(out))
@@ -1457,10 +1469,80 @@ def modes_view(state, who):
     return out
 
 
+def read_modes_file(project, chat):
+    path = os.path.join(modes_dir(project), chat + ".json")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def modes_on_start(project, chat, inst, workflow):
+    """Spec 08, § 5: der Start eines Laufs im Chat macht die passende Arbeitsweise aktiv.
+
+    Ein Fehler in modes.yaml hält den Start nicht auf; er kommt als Zeile in die Ausgabe."""
+    try:
+        state, _ = modes_state(project, chat, None)
+    except Fail as e:
+        return "=> modes: %s" % e
+    mode = next((m for m in state["modes"] if m["kind"] == "workflow" and m.get("workflow") == workflow), None)
+    if not mode:
+        return None
+    state.update(active=mode["id"], run=inst, updated=now())
+    write_modes(project, state)
+    return "=> %s: active %s" % (chat, mode["id"])
+
+
+def modes_on_done(project, run_state):
+    """Spec 08, § 5: endet der Lauf, mit dem die aktive Arbeitsweise begann, gilt die Vorgabe."""
+    chat = run_state.get("chat")
+    if not chat:
+        return
+    state = read_modes_file(project, chat)
+    if state and state.get("run") == run_state["id"]:
+        state.update(active=default_mode(state), run=None, updated=now())
+        write_modes(project, state)
+
+
+def modes_reconcile(project, state):
+    """modes show gleicht ab: Ist der Lauf aus run nicht mehr active oder waiting, gilt die Vorgabe."""
+    run = state.get("run")
+    if not run:
+        return state
+    p = os.path.join(inst_dir_of(project, run), "state.json")
+    if os.path.isfile(p) and read_state(os.path.dirname(p)).get("status") in ("active", "waiting"):
+        return state
+    state.update(active=default_mode(state), run=None, updated=now())
+    write_modes(project, state)
+    return state
+
+
+def cmd_modes_set(args):
+    project = project_dir()
+    chat = chat_id(args.chat)
+    state, _ = modes_state(project, chat, None)
+    mode = next((m for m in state["modes"] if m["id"] == args.id), None)
+    if not mode:
+        raise Fail("mode %s is unknown" % args.id)
+    if args.active:
+        if mode.get("enabled") is False:
+            raise Rejected("mode %s is not enabled: %s" % (mode["id"], mode["hint"]))
+        state.update(active=mode["id"], run=None, updated=now())
+    elif state["active"] != mode["id"]:
+        print("=> %s is not active" % mode["id"])
+        return 0
+    else:
+        state.update(active=default_mode(state), run=None, updated=now())
+    write_modes(project, state)
+    print("=> %s: active %s" % (chat, state["active"]))
+    return 0
+
+
 def cmd_modes_show(args):
     project = given_project(args.project)
     chat = chat_id(args.chat)
     state, who = modes_state(project, chat, args.assistant)
+    state = modes_reconcile(project, state)
     view = modes_view(state, who)
     if args.json:
         print(json.dumps(view, ensure_ascii=False, indent=2))
@@ -1615,6 +1697,12 @@ def main(argv=None):
     q.add_argument("--json", action="store_true")
     q.add_argument("--assistant")
     q.add_argument("--project")
+    q = msub.add_parser("set")
+    q.add_argument("id")
+    q.add_argument("--chat")
+    which = q.add_mutually_exclusive_group(required=True)
+    which.add_argument("--active", action="store_true")
+    which.add_argument("--done", action="store_true")
 
     args = parser.parse_args(argv)
     if args.cmd == "modes":
@@ -1622,7 +1710,10 @@ def main(argv=None):
             print("usage: aibos --run workflow modes show …", file=sys.stderr)
             return 2
         try:
-            return {"show": cmd_modes_show}[args.modes_cmd](args)
+            return {"show": cmd_modes_show, "set": cmd_modes_set}[args.modes_cmd](args)
+        except Rejected as e:
+            print("*** %s: %s" % (ENGINE, e), file=sys.stderr)
+            return 1
         except Fail as e:
             print("*** %s: %s" % (ENGINE, e), file=sys.stderr)
             return 2
