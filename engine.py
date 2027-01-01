@@ -956,6 +956,10 @@ def cmd_abort(args):
     if not args.confirm:  # ohne --confirm nur die Vorschau; --plan/--yes nimmt der Kernel weg (Befund B8)
         for s in order:
             print("=> plan: abort %s at %s (%s)" % (s["id"], s["state"], s["status"]))
+            for e in base_of(s):  # Spec 02, § 17: was der Assistent zurückrollen kann
+                print("=> plan: base %s at %s" % (e["repo"], e["commit"]))
+                for tag in e.get("tags") or []:
+                    print("=> plan: tag %s in %s since base" % (tag, e["repo"]))
         if state.get("parent"):
             print("=> plan: parent %s gets its child back as done" % state["parent"])
         print("=> nothing changed; run again with --confirm")
@@ -970,6 +974,8 @@ def cmd_abort(args):
         s.pop("call", None)
         s["path"], s["state"], s["status"] = [], "done", "done"
         s["aborted"], s["reason"], s["updated"] = True, reason, t
+        s["goals"] = []  # wie goal reset; base bleibt für das Zurückrollen (Spec 02, § 17)
+        s.setdefault("base", [])
         write_json(os.path.join(sdir, "state.json"), s)
         modes_on_done(project, s)
         out.append("=> %s: %s --abort--> done" % (s["id"], before))
@@ -1123,7 +1129,7 @@ class History:
         self.current = state.get("state") if state and state.get("status") != "done" else None
         self.done, self.skipped, self.paths, self.leaving = set(), set(), set(), []
         for line in lines:
-            if line.get("rejected"):
+            if line.get("rejected") or line.get("move") in ("goal", "base"):  # Ziele und Basis: kein Fortgang (§ 17)
                 continue
             src, dst = line.get("from"), line.get("to")
             for p in (src, dst):
@@ -1845,10 +1851,15 @@ def cmd_tree(args):
         if defn.get("icon"):
             out["icon"] = defn["icon"]
         if state:
-            out.update({"id": state["id"], "state": state["state"], "status": state["status"]})
+            out.update({"id": state["id"], "state": state["state"], "status": state["status"],
+                        "goals": goals_of(state), "base": base_of(state)})  # Spec 02, § 17
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
-        print(render_tree("%s %s" % (defn["icon"], title) if defn.get("icon") else title, items))
+        head = "%s %s" % (defn["icon"], title) if defn.get("icon") else title
+        goals = goals_of(state) if state else []
+        if goals:  # F84: das oberste Ziel in der Kopfzeile
+            head += " — Ziel: %s" % goals[0]["text"]
+        print(render_tree(head, items))
     return 0
 
 
