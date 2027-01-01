@@ -936,12 +936,12 @@ def cmd_abort(args):
         raise Fail("instance %s is %s; only active or waiting runs can be aborted" % (state["id"], state["status"]))
     order = abort_order(project, state)
     reason = args.reason or None
-    if args.plan:
+    if not args.confirm:  # ohne --confirm nur die Vorschau; --plan/--yes nimmt der Kernel weg (Befund B8)
         for s in order:
             print("=> plan: abort %s at %s (%s)" % (s["id"], s["state"], s["status"]))
         if state.get("parent"):
             print("=> plan: parent %s gets its child back as done" % state["parent"])
-        print("=> nothing changed; run again with --yes")
+        print("=> nothing changed; run again with --confirm")
         return 0
     t = now()
     out = []
@@ -1391,9 +1391,7 @@ def main(argv=None):
     p = sub.add_parser("abort")
     p.add_argument("--instance", required=True)
     p.add_argument("--reason")
-    mode = p.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--plan", action="store_true")
-    mode.add_argument("--yes", action="store_true")
+    p.add_argument("--confirm", action="store_true")
     common(p)
     p = sub.add_parser("status")
     p.add_argument("--instance")

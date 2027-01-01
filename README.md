@@ -28,12 +28,12 @@ Läufe der Beta 0.1.0 (flache Zustandsmaschine) lassen sich ab 0.2.0 nur lesen; 
 ```bash
 ~/.aibos/bin/aibos --run workflow start <workflow> [--definition <pfad>] [--input <json>] [--parent <kennung>] [--actor user|assistant] [--session <id>]
 ~/.aibos/bin/aibos --run workflow event <name> [--data <json>] [--instance <kennung>] [--actor user|assistant] [--session <id>]
-~/.aibos/bin/aibos --run workflow abort --instance <kennung> [--reason <text>] --plan|--yes [--actor user|assistant] [--session <id>]
+~/.aibos/bin/aibos --run workflow abort --instance <kennung> [--reason <text>] [--confirm] [--actor user|assistant] [--session <id>]
 ~/.aibos/bin/aibos --run workflow status [--instance <kennung>] [--json]
 ~/.aibos/bin/aibos --run workflow tree [--instance <kennung>] [--json] [--definition <pfad> | --workflow <name>]
 ```
 
-Exit 0 heißt ausgeführt, 1 Event abgelehnt, 2 Aufruf falsch. Ohne `--definition` sucht `start` die Datei `@/@!Package/<workflow>/workflow.yaml` vom Projekt aufwärts. `abort` beendet einen aktiven oder wartenden Lauf samt seinen Kindern als abgebrochen: `--plan` zeigt, was geschähe, `--yes` führt es aus und protokolliert es.
+Exit 0 heißt ausgeführt, 1 Event abgelehnt, 2 Aufruf falsch. Ohne `--definition` sucht `start` die Datei `@/@!Package/<workflow>/workflow.yaml` vom Projekt aufwärts. `abort` beendet einen aktiven oder wartenden Lauf samt seinen Kindern als abgebrochen: Ohne `--confirm` zeigt es nur, was geschähe; mit `--confirm` führt es das aus und protokolliert es.
 
 ## Dateien im Projekt
 
